@@ -97,7 +97,7 @@ Index βάζεις σε columns που μπαίνουν συχνά σε `where`,
 ## Μέτρα, μη μαντεύεις
 
 ```ts
-const prisma = new PrismaClient({ log: ["query"] });   // δες τα πραγματικά SQL
+const prisma = new PrismaClient({ adapter, log: ["query"] });   // δες τα πραγματικά SQL
 ```
 
 Ενεργοποίησε query logging για να δεις πόσα/ποια queries τρέχουν στ' αλήθεια — έτσι πιάνεις N+1. Σε production, χρησιμοποίησε `EXPLAIN ANALYZE` για slow queries πριν προσθέσεις index.
@@ -151,7 +151,7 @@ const prisma = new PrismaClient({ log: ["query"] });   // δες τα πραγμ
     },
     {
       question: "Πώς πιάνεις performance bugs;",
-      answer: "new PrismaClient({ log:['query'] }) για να δεις τα πραγματικά SQL (πιάνεις N+1). EXPLAIN ANALYZE για slow queries πριν προσθέσεις index. Μέτρα, μη μαντεύεις."
+      answer: "new PrismaClient({ adapter, log:['query'] }) για να δεις τα πραγματικά SQL (πιάνεις N+1). EXPLAIN ANALYZE για slow queries πριν προσθέσεις index. Μέτρα, μη μαντεύεις."
     }
   ]}
 />

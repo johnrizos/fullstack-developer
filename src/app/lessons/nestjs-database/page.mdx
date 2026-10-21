@@ -14,8 +14,15 @@
 ## PrismaService — injectable client με lifecycle
 
 ```ts
+import { PrismaClient } from "../generated/prisma/client.js"; // Prisma 7: ο παραγόμενος client
+import { PrismaPg } from "@prisma/adapter-pg";
+
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
+  constructor(config: ConfigService) {
+    // Prisma 7: ο client θέλει driver adapter, αλλιώς πετάει στο startup
+    super({ adapter: new PrismaPg({ connectionString: config.getOrThrow<string>("DATABASE_URL") }) });
+  }
   async onModuleInit() {
     await this.$connect();      // connect στο bootstrap
   }
@@ -25,7 +32,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 }
 ```
 
-Το `PrismaService` **επεκτείνει** το `PrismaClient`, οπότε έχει όλα τα `.task`, `.user` κ.λπ. Τα lifecycle hooks (`OnModuleInit`/`OnModuleDestroy`) εξασφαλίζουν ότι το connection ανοίγει/κλείνει με το app — όχι ένα νέο client ανά request (που θα εξαντλούσε το connection pool).
+Το `PrismaService` **επεκτείνει** το `PrismaClient`, οπότε έχει όλα τα `.task`, `.user` κ.λπ. Το connection string έρχεται από το `ConfigService` μέσω DI, όχι από διάσπαρτο `process.env`. Τα lifecycle hooks (`OnModuleInit`/`OnModuleDestroy`) εξασφαλίζουν ότι το connection ανοίγει/κλείνει με το app — όχι ένα νέο client ανά request (που θα εξαντλούσε το connection pool).
 
 ## PrismaModule — μοιράζεται παντού
 
@@ -83,7 +90,7 @@ export class TaskController {
 @Injectable()
 export class TaskService {
   findAll() {
-    const prisma = new PrismaClient();   // <-- εδώ
+    const prisma = new PrismaClient({ adapter });   // <-- εδώ
     return prisma.task.findMany();
   }
 }
@@ -99,6 +106,8 @@ export class TaskService {
 Για μεγαλύτερες εφαρμογές βάζεις ένα repository ανάμεσα σε service και Prisma, ώστε η business logic να μην ξέρει το ORM:
 
 ```ts
+import type { Prisma } from "../generated/prisma/client.js";
+
 @Injectable()
 export class TaskRepository {
   constructor(private readonly prisma: PrismaService) {}

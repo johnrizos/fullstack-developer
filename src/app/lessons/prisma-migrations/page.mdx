@@ -12,8 +12,9 @@
 ## migrate dev vs deploy
 
 ```bash
-# DEVELOPMENT — φτιάχνει & εφαρμόζει migration, regenerate client
+# DEVELOPMENT — φτιάχνει & εφαρμόζει migration
 npx prisma migrate dev --name add_user_role
+npx prisma generate   # Prisma 7: ο client ΔΕΝ ξαναπαράγεται αυτόματα
 
 # PRODUCTION — εφαρμόζει ΜΟΝΟ υπάρχουσες migrations, καμία δημιουργία
 npx prisma migrate deploy
@@ -21,8 +22,8 @@ npx prisma migrate deploy
 
 ```txt
 migrate dev     → συγκρίνει schema, δημιουργεί νέο migration file,
-                  το εφαρμόζει, regenerate client. Χρησιμοποιεί shadow DB.
-                  ΜΟΝΟ για development.
+                  το εφαρμόζει. Χρησιμοποιεί shadow DB. ΜΟΝΟ για development.
+                  (Μέχρι το Prisma 6 έτρεχε και generate· στο 7 το τρέχεις εσύ.)
 migrate deploy  → εφαρμόζει pending migrations με τη σειρά. Idempotent,
                   μη-interactive. Αυτό τρέχεις σε CI/CD & production.
 ```
@@ -71,7 +72,11 @@ Adding NOT NULL: πρώτα πρόσθεσε με default ή nullable + backfill
 
 ```ts
 // prisma/seed.ts
-const prisma = new PrismaClient();
+import "dotenv/config";
+import { PrismaClient } from "../src/generated/prisma/client.js";
+import { PrismaPg } from "@prisma/adapter-pg";
+
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL! }) });
 async function main() {
   await prisma.role.createMany({
     data: [{ name: "admin" }, { name: "user" }],
@@ -81,9 +86,16 @@ async function main() {
 main().finally(() => prisma.$disconnect());
 ```
 
-```json
-// package.json
-"prisma": { "seed": "tsx prisma/seed.ts" }
+```ts
+// prisma.config.ts — στο Prisma 7 το seed δηλώνεται εδώ (όχι στο package.json)
+export default defineConfig({
+  schema: "prisma/schema.prisma",
+  migrations: {
+    path: "prisma/migrations",
+    seed: "tsx prisma/seed.ts",
+  },
+  datasource: { url: process.env["DATABASE_URL"] },
+});
 ```
 
 `npx prisma db seed` γεμίζει reference data (roles, categories) ή dev fixtures. Κάνε το **idempotent** (`skipDuplicates` / `upsert`) ώστε να ξανατρέχει χωρίς να σπάει.
@@ -124,7 +136,7 @@ prisma migrate   → versioned migration files. Για ομάδες & production
 
 «How do you handle database migrations safely?»
 
-> In development I use `migrate dev`, which diffs the schema, creates a versioned migration file, applies it through a shadow database that detects drift, and regenerates the client. In production I only ever run `migrate deploy` — it's idempotent and non-interactive, applies pending migrations in order, and never resets, whereas `migrate dev` can propose a destructive reset on drift. The golden rule is never to touch the database by hand or edit an applied migration, since that's what causes drift. For risky changes like renames or new NOT NULL columns I do expand/contract across separate deploys — add the new column nullable, backfill, switch the code, then drop the old one — so the running app stays compatible the whole time and there's zero downtime. I keep seed scripts idempotent with `skipDuplicates` or `upsert` for reference data.
+> In development I use `migrate dev`, which diffs the schema, creates a versioned migration file and applies it, using a shadow database that detects drift; since Prisma 7 I run `prisma generate` explicitly afterwards, and in CI before the build. In production I only ever run `migrate deploy` — it's idempotent and non-interactive, applies pending migrations in order, and never resets, whereas `migrate dev` can propose a destructive reset on drift. The golden rule is never to touch the database by hand or edit an applied migration, since that's what causes drift. For risky changes like renames or new NOT NULL columns I do expand/contract across separate deploys — add the new column nullable, backfill, switch the code, then drop the old one — so the running app stays compatible the whole time and there's zero downtime. I keep seed scripts idempotent with `skipDuplicates` or `upsert` for reference data.
 
 <Flashcards
   title="Migrations — interview drills"

@@ -10,12 +10,45 @@
 - να χρησιμοποιείς transactions για atomicity,
 - να κάνεις schema migrations με ασφάλεια.
 
+## Setup (Prisma 7)
+
+```bash
+npm install -D prisma tsx dotenv
+npm install @prisma/client @prisma/adapter-pg   # ο client + ο driver adapter για PostgreSQL
+npx prisma init --datasource-provider postgresql
+```
+
+Το `init` φτιάχνει δύο αρχεία. Το **`prisma.config.ts`** κρατά τη ρύθμιση του CLI, μαζί με το connection string:
+
+```ts
+// prisma.config.ts
+import "dotenv/config"; // το Prisma 7 ΔΕΝ φορτώνει μόνο του το .env
+import { defineConfig } from "prisma/config";
+
+export default defineConfig({
+  schema: "prisma/schema.prisma",
+  migrations: { path: "prisma/migrations" },
+  datasource: { url: process.env["DATABASE_URL"] },
+});
+```
+
+> Αν ακολουθείς παλιότερο tutorial (Prisma 6 ή πιο πριν), θα δεις τρία πράγματα που **δεν δουλεύουν πια** στο Prisma 7: `url = env("DATABASE_URL")` μέσα στο `datasource` του schema (είναι πλέον validation error, το URL μπαίνει στο `prisma.config.ts`), `import { PrismaClient } from "@prisma/client"` (ο client παράγεται πλέον μέσα στο project σου), και `new PrismaClient()` χωρίς παραμέτρους (χρειάζεται driver adapter, αλλιώς `PrismaClientInitializationError`).
+
 ## Schema-first με Prisma
 
 Ορίζεις το data model δηλωτικά· το Prisma παράγει typed client:
 
 ```prisma
-// schema.prisma
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"   // ο client παράγεται εδώ (βάλ' το στο .gitignore)
+}
+
+datasource db {
+  provider = "postgresql"               // ΧΩΡΙΣ url: αυτό είναι στο prisma.config.ts
+}
+
 model User {
   id    Int    @id @default(autoincrement())
   email String @unique
@@ -32,16 +65,21 @@ model Post {
 ```
 
 ```bash
-npx prisma migrate dev --name init   # φτιάχνει migration + ενημερώνει DB + client
+npx prisma migrate dev --name init   # φτιάχνει migration + ενημερώνει τη DB
+npx prisma generate                  # παράγει τον typed client (στο Prisma 7 ΔΕΝ γίνεται αυτόματα)
 ```
 
-Ο παραγόμενος client είναι **πλήρως typed** — το autocomplete ξέρει κάθε field, και λάθη πιάνονται στο compile time.
+Ο παραγόμενος client είναι **πλήρως typed** — το autocomplete ξέρει κάθε field, και λάθη πιάνονται στο compile time. Επειδή ο client είναι παραγόμενος κώδικας, το `prisma generate` τρέχει και στο CI/build (π.χ. σε ένα `postinstall` ή πριν το `tsc`), αλλιώς το build δεν βρίσκει τους τύπους.
 
 ## Type-safe CRUD
 
 ```ts
-import { PrismaClient } from "@prisma/client";
-const prisma = new PrismaClient();
+// db.ts — ΕΝΑΣ client για όλη την εφαρμογή
+import { PrismaClient } from "./generated/prisma/client.js";
+import { PrismaPg } from "@prisma/adapter-pg";
+
+const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL! });
+export const prisma = new PrismaClient({ adapter });
 
 // CREATE
 const user = await prisma.user.create({
@@ -176,6 +214,10 @@ npx prisma migrate deploy                        # production: εφαρμόζε�
     {
       question: "Γιατί migrations αντί για χειροκίνητα ALTER;",
       answer: "Versioned, ordered, reviewable σε git· ίδια σειρά σε dev/staging/prod → reproducible schema. migrate dev (local) / migrate deploy (prod)."
+    },
+    {
+      question: "Τι άλλαξε στο setup με το Prisma 7;",
+      answer: "Το URL της βάσης πήγε από το schema στο prisma.config.ts (και το .env φορτώνεται με dotenv). Ο client παράγεται με generator 'prisma-client' σε δικό σου output path και κάνεις import από εκεί. Το new PrismaClient() θέλει driver adapter (π.χ. PrismaPg). Το migrate dev δεν τρέχει πια αυτόματα generate."
     },
     {
       question: "Connection pooling gotcha;",
