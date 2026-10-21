@@ -2,6 +2,8 @@
 
 Το HTTP είναι request/response: ο client ρωτάει, ο server απαντάει, η σύνδεση κλείνει. Όμως το chat, τα live notifications και τα dashboards χρειάζονται το αντίστροφο: **ο server να σπρώχνει updates όταν συμβαίνουν**. Το WebSocket είναι persistent, αμφίδρομη σύνδεση που το επιτρέπει — και στις συνεντεύξεις η ερώτηση δεν είναι «τι είναι», αλλά «πότε το διαλέγεις και πώς το κάνεις scale».
 
+> Εδώ είναι οι έννοιες και το system design. Την υλοποίηση βήμα-βήμα τη βρίσκεις στα μαθήματα **Real-time με Express: Socket.IO & SSE** (server, στο track Node.js & Express) και **Real-time στη React: WebSockets & SSE** (client, στο track React + TypeScript).
+
 ## Πώς δουλεύει: το upgrade handshake
 
 Το WebSocket **ξεκινά ως HTTP request** και «αναβαθμίζεται»:

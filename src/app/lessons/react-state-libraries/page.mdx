@@ -1,0 +1,408 @@
+# State Libraries: Zustand, Redux Toolkit & Jotai
+
+Στο προηγούμενο μάθημα είδες **πότε** φεύγεις από το Context σε external store. Εδώ βλέπεις **πώς**: τις τρεις βιβλιοθήκες που θα συναντήσεις σε σχεδόν κάθε React codebase, με typed κώδικα, και τα κριτήρια για να διαλέξεις. Στα interviews: «Zustand ή Redux;», «τι είναι selector;», «τι έλυσε το Redux Toolkit;», «γιατί δεν βάζεις server data στο store;».
+
+## Τι πρέπει να μπορείς στο τέλος
+
+- να φτιάχνεις typed Zustand store με selectors, actions και middleware (`persist`, `devtools`),
+- να εξηγείς το selector re-render trap και πότε χρειάζεσαι `useShallow`,
+- να γράφεις Redux Toolkit slice + store + typed hooks,
+- να ξέρεις τι είναι το RTK Query και πότε το προτιμάς από TanStack Query,
+- να εξηγείς το atomic μοντέλο του Jotai (atoms, derived atoms),
+- να διαλέγεις βιβλιοθήκη με βάση το πρόβλημα, όχι τη μόδα.
+
+## Το κοινό πρόβλημα που λύνουν
+
+Όλα τα external stores κάνουν το ίδιο πράγμα: κρατούν state **έξω** από το React tree και αφήνουν κάθε component να κάνει **subscribe μόνο στο κομμάτι που διαβάζει**. Αυτό λείπει από το Context, όπου κάθε αλλαγή του value ξανα-renderάρει όλους τους consumers.
+
+```txt
+Context:   value αλλάζει → ΟΛΟΙ οι consumers ξανα-renderάρουν
+Store:     state αλλάζει → ξανα-renderάρουν ΜΟΝΟ όσοι το selector τους
+           επιστρέφει διαφορετική τιμή
+```
+
+Κάτω από το καπό χρησιμοποιούν το `useSyncExternalStore` του React, που εγγυάται συνεπές snapshot ακόμα και σε concurrent rendering (χωρίς «tearing»: δύο components να δείχνουν διαφορετική εκδοχή του ίδιου state).
+
+| Βιβλιοθήκη | Μοντέλο | Boilerplate | Ταιριάζει σε |
+|---|---|---|---|
+| **Zustand** | Ένα store, hook με selector | Ελάχιστο | Τα περισσότερα apps — default επιλογή |
+| **Redux Toolkit** | Ένα store, actions → reducers | Μέτριο | Μεγάλες ομάδες, αυστηρή δομή, devtools/time-travel, legacy Redux |
+| **Jotai** | Πολλά μικρά atoms (bottom-up) | Ελάχιστο | Πολύ granular state που συνδυάζεται/παράγεται |
+
+## Zustand — το minimal store
+
+```bash
+npm install zustand
+```
+
+```tsx
+import { create } from "zustand";
+
+type CartItem = { id: string; title: string; price: number; qty: number };
+
+type CartState = {
+  items: CartItem[];
+  add: (item: Omit<CartItem, "qty">) => void;
+  remove: (id: string) => void;
+  clear: () => void;
+};
+
+// Το διπλό () είναι για σωστό type inference με TypeScript
+export const useCart = create<CartState>()((set) => ({
+  items: [],
+  add: (item) =>
+    set((state) => {
+      const existing = state.items.find((i) => i.id === item.id);
+      if (existing) {
+        return {
+          items: state.items.map((i) => (i.id === item.id ? { ...i, qty: i.qty + 1 } : i)),
+        };
+      }
+      return { items: [...state.items, { ...item, qty: 1 }] };
+    }),
+  remove: (id) => set((state) => ({ items: state.items.filter((i) => i.id !== id) })),
+  clear: () => set({ items: [] }),
+}));
+```
+
+Χωρίς provider. Το `set` κάνει **shallow merge** στο top level (δεν χρειάζεται `...state`), αλλά τα nested updates παραμένουν immutable — όπως στο `useState`.
+
+```tsx
+function CartBadge() {
+  // Selector: re-render ΜΟΝΟ όταν αλλάζει αυτός ο αριθμός
+  const count = useCart((s) => s.items.reduce((n, i) => n + i.qty, 0));
+  return <span>{count}</span>;
+}
+
+function AddButton({ product }: { product: { id: string; title: string; price: number } }) {
+  // Τα actions είναι σταθερές references — αυτό το component δεν ξανα-renderάρει ποτέ από το cart
+  const add = useCart((s) => s.add);
+  return <button onClick={() => add(product)}>Προσθήκη</button>;
+}
+```
+
+### Το selector trap
+
+<PredictOutput
+  title="Selector που επιστρέφει νέο object"
+  code={`const { items, add } = useCart((s) => ({ items: s.items, add: s.add }));
+
+// Zustand v5. Τι συμβαίνει;`}
+  options={[
+    "Infinite loop / 'Maximum update depth exceeded' — νέο object σε κάθε κλήση",
+    "Δουλεύει κανονικά, όπως το useState",
+    "Re-render μόνο όταν αλλάζει το items",
+    "TypeScript error"
+  ]}
+  correctOptionIndex={0}
+  answer="Infinite loop (ή, σε παλιότερες εκδόσεις, re-render σε κάθε αλλαγή του store)"
+  explanation="Το Zustand συγκρίνει το αποτέλεσμα του selector με Object.is. Ένα νέο object literal είναι πάντα 'διαφορετικό', οπότε το store θεωρεί ότι άλλαξε συνέχεια. Λύσεις: ξεχωριστοί selectors ανά πεδίο, ή useShallow για shallow σύγκριση."
+/>
+
+```tsx
+import { useShallow } from "zustand/react/shallow";
+
+// 1) Ένας selector ανά πεδίο (το πιο απλό)
+const items = useCart((s) => s.items);
+const add = useCart((s) => s.add);
+
+// 2) useShallow όταν θες πολλά πεδία μαζί
+const { items, add } = useCart(useShallow((s) => ({ items: s.items, add: s.add })));
+```
+
+Ο κανόνας: **ο selector πρέπει να επιστρέφει κάτι σταθερό** — primitive, υπάρχουσα reference από το state, ή να τυλιχτεί σε `useShallow`.
+
+### Middleware: persist & devtools
+
+```tsx
+import { create } from "zustand";
+import { devtools, persist } from "zustand/middleware";
+
+export const useSettings = create<SettingsState>()(
+  devtools(
+    persist(
+      (set) => ({
+        theme: "light",
+        setTheme: (theme) => set({ theme }),
+      }),
+      { name: "settings" }, // key στο localStorage
+    ),
+  ),
+);
+```
+
+- `persist` — αποθηκεύει σε localStorage (ή άλλο storage) και κάνει rehydrate στο load. Προσοχή σε SSR/Next.js: ο server δεν βλέπει localStorage, οπότε το πρώτο render μπορεί να διαφέρει (hydration mismatch).
+- `devtools` — συνδέεται στο Redux DevTools extension: βλέπεις κάθε αλλαγή.
+- `immer` — γράφεις «mutating» updates όπως στο Redux Toolkit.
+
+Εκτός React (π.χ. σε ένα utility ή test): `useCart.getState().clear()` και `useCart.subscribe(listener)`.
+
+## Redux Toolkit — το «σύγχρονο Redux»
+
+Το κλασικό Redux είχε φήμη για boilerplate (action types, action creators, switch reducers, χειροκίνητο immutability). Το **Redux Toolkit (RTK)** είναι πλέον ο **επίσημος** τρόπος να γράφεις Redux και τα εξαφανίζει.
+
+```bash
+npm install @reduxjs/toolkit react-redux
+```
+
+```tsx
+// features/cart/cartSlice.ts
+import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+
+type CartState = { items: CartItem[] };
+const initialState: CartState = { items: [] };
+
+const cartSlice = createSlice({
+  name: "cart",
+  initialState,
+  reducers: {
+    added(state, action: PayloadAction<Omit<CartItem, "qty">>) {
+      const existing = state.items.find((i) => i.id === action.payload.id);
+      // "Mutation" — το Immer το μετατρέπει σε immutable update
+      if (existing) existing.qty += 1;
+      else state.items.push({ ...action.payload, qty: 1 });
+    },
+    removed(state, action: PayloadAction<string>) {
+      state.items = state.items.filter((i) => i.id !== action.payload);
+    },
+  },
+});
+
+export const { added, removed } = cartSlice.actions; // action creators, auto-generated
+export default cartSlice.reducer;
+```
+
+```tsx
+// app/store.ts
+import { configureStore } from "@reduxjs/toolkit";
+import { useDispatch, useSelector } from "react-redux";
+import cartReducer from "../features/cart/cartSlice";
+
+export const store = configureStore({
+  reducer: { cart: cartReducer },
+}); // devtools + έλεγχοι για mutations/non-serializable values: ενεργά by default
+
+export type RootState = ReturnType<typeof store.getState>;
+export type AppDispatch = typeof store.dispatch;
+
+// Typed hooks — χρησιμοποιείς αυτά αντί για τα σκέτα
+export const useAppDispatch = useDispatch.withTypes<AppDispatch>();
+export const useAppSelector = useSelector.withTypes<RootState>();
+```
+
+```tsx
+// main.tsx
+<Provider store={store}>
+  <App />
+</Provider>
+
+// Οπουδήποτε
+const count = useAppSelector((s) => s.cart.items.length);
+const dispatch = useAppDispatch();
+dispatch(added({ id: "1", title: "Βιβλίο", price: 12 }));
+```
+
+Η ροή είναι πάντα: **UI → dispatch(action) → reducer (pure) → νέο state → selectors → UI**. Αυτή η προβλεψιμότητα είναι το σημείο πώλησης του Redux: κάθε αλλαγή είναι ένα serializable event που βλέπεις, καταγράφεις και «ξαναπαίζεις» (time-travel debugging).
+
+### Derived data: createSelector
+
+```tsx
+import { createSelector } from "@reduxjs/toolkit";
+
+const selectItems = (s: RootState) => s.cart.items;
+
+export const selectTotal = createSelector([selectItems], (items) =>
+  items.reduce((sum, i) => sum + i.price * i.qty, 0),
+);
+```
+
+Το `createSelector` κάνει memoize: ξαναϋπολογίζει μόνο όταν αλλάζει το input. Κανόνας: **αποθήκευε το ελάχιστο state, υπολόγιζε τα υπόλοιπα** (π.χ. το total δεν μπαίνει στο store).
+
+### RTK Query
+
+Το RTK περιλαμβάνει και **RTK Query**, ένα server-state εργαλείο (σαν το TanStack Query) ενσωματωμένο στο Redux store:
+
+```tsx
+import { createApi, fetchBaseQuery } from "@reduxjs/toolkit/query/react";
+
+export const api = createApi({
+  baseQuery: fetchBaseQuery({ baseUrl: "/api" }),
+  tagTypes: ["Product"],
+  endpoints: (build) => ({
+    getProducts: build.query<Product[], void>({
+      query: () => "products",
+      providesTags: ["Product"],
+    }),
+    updateProduct: build.mutation<Product, Partial<Product> & { id: string }>({
+      query: ({ id, ...body }) => ({ url: `products/${id}`, method: "PATCH", body }),
+      invalidatesTags: ["Product"], // → refetch όσων κάνουν provide "Product"
+    }),
+  }),
+});
+
+export const { useGetProductsQuery, useUpdateProductMutation } = api; // auto-generated hooks
+```
+
+Αν το project **ήδη** έχει Redux, το RTK Query είναι φυσική επιλογή. Αν όχι, το TanStack Query (μάθημα Data Fetching) είναι πιο ελαφρύ και πιο διαδεδομένο.
+
+## Jotai — atomic state
+
+Το Jotai χτίζει το state **από κάτω προς τα πάνω**: μικρά ανεξάρτητα atoms, και atoms που παράγονται από άλλα. Μοιάζει με `useState` που μοιράζεται παντού.
+
+```bash
+npm install jotai
+```
+
+```tsx
+import { atom, useAtom, useAtomValue, useSetAtom } from "jotai";
+
+const priceAtom = atom(100);
+const qtyAtom = atom(1);
+
+// Derived (read-only) atom — ξαναϋπολογίζεται όταν αλλάζει κάποιο από τα get()
+const totalAtom = atom((get) => get(priceAtom) * get(qtyAtom));
+
+function QtyInput() {
+  const [qty, setQty] = useAtom(qtyAtom);
+  return <input type="number" value={qty} onChange={(e) => setQty(Number(e.target.value))} />;
+}
+
+function Total() {
+  const total = useAtomValue(totalAtom); // re-render μόνο όταν αλλάζει το total
+  return <p>Σύνολο: {total}€</p>;
+}
+
+function ResetButton() {
+  const setQty = useSetAtom(qtyAtom); // μόνο setter → δεν κάνει subscribe στην τιμή
+  return <button onClick={() => setQty(1)}>Reset</button>;
+}
+```
+
+Τα dependencies ανάμεσα σε atoms παρακολουθούνται αυτόματα — δεν γράφεις selectors ή memoization. Ταιριάζει όταν έχεις **πολλά μικρά κομμάτια state που συνδυάζονται** (editors, dashboards με φίλτρα, form builders).
+
+## Πώς διαλέγεις
+
+```txt
+1. Είναι server data (από API/DB);
+   → TanStack Query / SWR / RTK Query. ΟΧΙ client store.
+
+2. Είναι τοπικό σε ένα component ή μικρό subtree;
+   → useState / useReducer (+ lift up).
+
+3. Λίγα global values που αλλάζουν σπάνια (theme, locale, user);
+   → Context.
+
+4. Shared client state, συχνές αλλαγές, θες selectors;
+   → Zustand (default).
+     → Redux Toolkit αν: μεγάλη ομάδα, θες αυστηρή δομή/conventions,
+       time-travel, ή υπάρχει ήδη Redux.
+     → Jotai αν: πολλά μικρά, παραγόμενα κομμάτια state.
+
+5. Πολύπλοκη ροή με καταστάσεις (wizard, checkout, media player);
+   → σκέψου state machine (useReducer με discriminated union, ή XState).
+```
+
+Άλλες βιβλιοθήκες που θα δεις: **MobX** και **Valtio** (proxy-based: «κάνεις mutate και το UI ενημερώνεται»), **XState** (state machines). Οι αρχές είναι οι ίδιες.
+
+<Exercise
+  question="Ένα component διαβάζει useCart((s) => s.items.filter((i) => i.qty > 1)). Ξανα-renderάρει σε ΚΑΘΕ αλλαγή του store, ακόμα και άσχετη. Γιατί;"
+  options={[
+    "Το filter επιστρέφει νέο array σε κάθε κλήση, άρα ο selector «αλλάζει» πάντα. Διάλεξε s.items και κάνε το filter στο component (ή με useMemo), ή χρησιμοποίησε useShallow.",
+    "Το Zustand ξανα-renderάρει πάντα όλα τα components.",
+    "Πρέπει να τυλίξεις το component σε React.memo."
+  ]}
+  correctOptionIndex={0}
+  explanation="Ο selector συγκρίνεται με Object.is. Το filter/map δημιουργεί νέο array → πάντα διαφορετικό. Επιστρέφεις σταθερή reference (s.items) και κάνεις derive εκτός selector, ή useShallow που συγκρίνει τα στοιχεία ένα-ένα. Το React.memo δεν βοηθά, γιατί το re-render προκαλείται από το subscription, όχι από props."
+/>
+
+<Exercise
+  question="Στο Redux Toolkit γράφεις state.items.push(x) μέσα σε reducer. Είναι λάθος;"
+  options={[
+    "Όχι — μέσα σε createSlice το Immer μετατρέπει τις «mutations» σε immutable update. Έξω από createSlice/createReducer θα ήταν bug.",
+    "Ναι — το Redux απαγορεύει πάντα mutations.",
+    "Ναι — πρέπει να επιστρέψεις return state.items.push(x)."
+  ]}
+  correctOptionIndex={0}
+  explanation="Το RTK χρησιμοποιεί Immer: σου δίνει ένα draft, καταγράφει τις αλλαγές και παράγει νέο immutable state. Προσοχή μόνο: ή κάνεις mutate το draft ή επιστρέφεις νέα τιμή, όχι και τα δύο. Και το return state.items.push(x) επιστρέφει αριθμό (το νέο length), όχι state."
+/>
+
+<Exercise
+  question="Η ομάδα θέλει να βάλει τα products από το API σε Zustand store και να γράψει μόνη της loading/error/refetch. Τι προτείνεις;"
+  options={[
+    "Server state σε TanStack Query (ή RTK Query αν υπάρχει Redux). Στο Zustand μένει μόνο client state, π.χ. τα επιλεγμένα φίλτρα.",
+    "Εντάξει, αρκεί να βάλουν persist middleware.",
+    "Να το βάλουν σε Context για να είναι πιο απλό."
+  ]}
+  correctOptionIndex={0}
+  explanation="Ένα client store δεν ξέρει για staleness, dedup, retries ή invalidation. Θα τα ξαναγράψουν, με bugs. Ο σωστός διαχωρισμός: server state → server-state lib, client state → store."
+/>
+
+## Πώς απαντάς στη συνέντευξη
+
+«Zustand or Redux? How do you decide?»
+
+> First I separate server state from client state: anything that comes from an API goes into TanStack Query or RTK Query, never into a client store, because those give me caching, deduplication and invalidation. For the client state that's left, I start local and only reach for a store when shared state changes often and Context's "every consumer re-renders" behaviour starts to hurt. My default is Zustand: it's a hook with selectors, no provider, almost no boilerplate, and components re-render only when the slice they select changes — as long as the selector returns a stable value, otherwise I use `useShallow`. I pick Redux Toolkit when the team is large and benefits from strict conventions, when we want time-travel debugging and serializable actions, or when the codebase already uses Redux — RTK removed the old boilerplate with `createSlice`, Immer and `configureStore`. Jotai fits when state is many small pieces that derive from each other, because atoms track their own dependencies.
+
+<Flashcards
+  title="State libraries — interview drills"
+  cards={[
+    {
+      question: "Τι κάνει ένα external store καλύτερα από το Context;",
+      answer: "Selective subscription: κάθε component κάνει subscribe μόνο στο slice που διαβάζει (μέσω selector) και ξανα-renderάρει μόνο όταν αυτό αλλάζει. Στο Context κάθε αλλαγή του value ξανα-renderάρει όλους τους consumers."
+    },
+    {
+      question: "Γιατί ο selector πρέπει να επιστρέφει σταθερή τιμή;",
+      answer: "Συγκρίνεται με Object.is. Νέο object/array σε κάθε κλήση = πάντα 'άλλαξε' → περιττά re-renders ή infinite loop. Λύση: primitive/υπάρχουσα reference, ξεχωριστοί selectors ή useShallow."
+    },
+    {
+      question: "Τι έλυσε το Redux Toolkit;",
+      answer: "Το boilerplate του κλασικού Redux: createSlice (actions + reducer μαζί), Immer (γράφεις 'mutations'), configureStore (devtools + middleware by default), createAsyncThunk, RTK Query. Είναι ο επίσημος τρόπος για Redux σήμερα."
+    },
+    {
+      question: "Τι είναι το RTK Query και πότε το διαλέγεις;",
+      answer: "Server-state εργαλείο μέσα στο Redux: endpoints, auto-generated hooks, caching, tags για invalidation. Το διαλέγεις όταν το app ήδη έχει Redux. Αλλιώς, TanStack Query."
+    },
+    {
+      question: "Πώς δουλεύει το Jotai;",
+      answer: "Atomic, bottom-up: μικρά atoms + derived atoms (atom((get) => ...)) που παρακολουθούν αυτόματα τις εξαρτήσεις τους. useAtom / useAtomValue / useSetAtom. Χωρίς selectors."
+    },
+    {
+      question: "Γιατί το total του καλαθιού δεν μπαίνει στο store;",
+      answer: "Είναι derived data. Αποθηκεύεις το ελάχιστο (items) και υπολογίζεις τα υπόλοιπα (createSelector, derived atom, ή απλός υπολογισμός). Αλλιώς κινδυνεύεις να ξεσυγχρονιστούν."
+    },
+    {
+      question: "Persist middleware σε Next.js — τι προσέχεις;",
+      answer: "Ο server δεν έχει localStorage. Το πρώτο client render μπορεί να διαφέρει από το server HTML (hydration mismatch). Χειρίζεσαι το 'hydrated' state ή διαβάζεις το persisted state μόνο στον client."
+    }
+  ]}
+/>
+
+<TrainingLab
+  title="Καλάθι αγορών με τρεις βιβλιοθήκες"
+  scenario="Υλοποίησε το ίδιο καλάθι (add, remove, qty, total, badge) πρώτα σε Zustand και μετά σε Redux Toolkit, για να δεις στην πράξη τις διαφορές."
+  outcomes={[
+    "Να γράφεις typed store σε Zustand και RTK.",
+    "Να αποφεύγεις περιττά re-renders με σωστούς selectors.",
+    "Να διαλέγεις βιβλιοθήκη με τεκμηριωμένα κριτήρια."
+  ]}
+  steps={[
+    "Zustand store με items, add, remove, clear. Badge που διαβάζει μόνο το count.",
+    "Πρόσθεσε persist ώστε το καλάθι να επιβιώνει από refresh.",
+    "Γράψε επίτηδες selector που επιστρέφει νέο object, δες το πρόβλημα, διόρθωσέ το με useShallow.",
+    "Ξαναγράψε το σε Redux Toolkit: cartSlice, configureStore, typed hooks, selectTotal με createSelector.",
+    "Άνοιξε το Redux DevTools και δες τα actions να περνούν ένα-ένα.",
+    "Γράψε 3 γραμμές: ποια υλοποίηση θα κρατούσες σε αυτό το project και γιατί."
+  ]}
+  checkpoints={[
+    "Το badge δεν ξανα-renderάρει όταν αλλάζει άσχετο state.",
+    "Το total είναι derived, δεν αποθηκεύεται.",
+    "Τα products (από API) δεν μπήκαν σε κανένα από τα δύο stores."
+  ]}
+  mistakes={[
+    "Selector που επιστρέφει νέο object/array χωρίς useShallow.",
+    "Αποθήκευση derived data (total, filtered lists) στο store.",
+    "Server data σε client store με χειροκίνητο loading/error.",
+    "Χρήση των σκέτων useSelector/useDispatch αντί για typed hooks."
+  ]}
+  mastery="Το μάθημα πέτυχε όταν γράφεις typed store σε Zustand ή RTK χωρίς re-render traps και αιτιολογείς την επιλογή βιβλιοθήκης σε δύο προτάσεις."
+/>

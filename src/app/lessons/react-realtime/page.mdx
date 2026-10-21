@@ -1,0 +1,453 @@
+# Real-time στη React: WebSockets & SSE
+
+Live notifications, chat, progress bars, dashboards που ενημερώνονται μόνα τους: όλα χρειάζονται μια σύνδεση που **μένει ανοιχτή** όσο ο χρήστης είναι στη σελίδα. Στη React αυτό είναι δύσκολο για έναν απλό λόγο: τα components κάνουν mount και unmount συνέχεια, ενώ η σύνδεση πρέπει να ζει ανεξάρτητα. Οι έννοιες (WebSocket vs SSE, rooms, reconnect) είναι στο μάθημα WebSockets & Real-Time Apps, και ο server στο μάθημα Real-time με Express. Εδώ βλέπεις την πλευρά της React. Στα interviews: «πού ανοίγεις το socket;», «γιατί συνδέεται δύο φορές στο development;», «πώς συνδυάζεις real-time με React Query;», «τι κάνεις στο reconnect;».
+
+## Τι πρέπει να μπορείς στο τέλος
+
+- να ανοίγεις **μία** σύνδεση για όλη την app και να ελέγχεις τον κύκλο ζωής της,
+- να γράφεις `useSocketEvent` hook με σωστό cleanup και χωρίς stale closures,
+- να εξηγείς τι κάνει το StrictMode στις συνδέσεις και γιατί δεν είναι bug,
+- να ενημερώνεις το TanStack Query cache από events (`setQueryData` / `invalidateQueries`),
+- να ξαναμπαίνεις στα rooms και να συγχρονίζεσαι μετά από reconnect,
+- να διαβάζεις SSE με `EventSource` και να γράφεις native WebSocket hook με backoff,
+- να αποφεύγεις re-render storms από events υψηλής συχνότητας.
+
+## Το λάθος που κάνουν όλοι: socket ανά component
+
+```tsx
+// ❌ Κάθε component που κάνει mount ανοίγει ΝΕΑ σύνδεση
+function NotificationBell() {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    const socket = io("https://api.example.com");
+    socket.on("notification:new", () => setCount((c) => c + 1));
+  }, []); // ούτε cleanup: η σύνδεση μένει ανοιχτή και μετά το unmount
+  return <span>{count}</span>;
+}
+```
+
+Με 4 τέτοια components έχεις 4 συνδέσεις. Αν πας σε άλλη σελίδα και γυρίσεις, έχεις 8, γιατί οι παλιές δεν έκλεισαν ποτέ. Κάθε event φτάνει πολλές φορές και ο server κρατά συνδέσεις-φαντάσματα.
+
+Ο κανόνας: **μία σύνδεση ανά tab**, που δημιουργείται έξω από τα components, και τα components απλώς κάνουν **subscribe** σε events.
+
+## Μία σύνδεση για όλη την app
+
+```ts
+// lib/socket.ts — module singleton: δημιουργείται μία φορά
+import { io, type Socket } from "socket.io-client";
+import type { ClientToServerEvents, ServerToClientEvents } from "@shared/events"; // κοινοί τύποι με τον server
+
+export const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(import.meta.env.VITE_API_URL, {
+  autoConnect: false,                              // συνδέεται όταν το πούμε (π.χ. μετά το login)
+  withCredentials: true,
+  auth: (cb) => cb({ token: getAccessToken() }),   // function: φρέσκο token σε ΚΑΘΕ (re)connect
+});
+```
+
+```tsx
+// Ένα component κοντά στη ρίζα ελέγχει πότε υπάρχει σύνδεση
+function SocketLifecycle() {
+  const { user } = useAuth();
+
+  useEffect(() => {
+    if (!user) return;
+    socket.connect();
+    return () => {
+      socket.disconnect(); // logout ή unmount → κλείσε τη σύνδεση
+    };
+  }, [user]);
+
+  return null;
+}
+```
+
+Το `auth` ως **function** (αντί για object) είναι λεπτομέρεια με σημασία: καλείται σε κάθε σύνδεση **και** reconnect. Αν ήταν object, μετά από 15 λεπτά offline ο client θα ξανασυνδεόταν με το ληγμένο token.
+
+> Μπορείς να βάλεις το socket και σε Context (`SocketProvider`). Χρειάζεται όταν η σύνδεση εξαρτάται από props (π.χ. διαφορετικό URL ανά tenant) ή για να το κάνεις mock στα tests. Για μία σταθερή σύνδεση, ένα module singleton είναι απλούστερο.
+
+### StrictMode: «γιατί συνδέεται δύο φορές;»
+
+<PredictOutput
+  title="Development με StrictMode"
+  code={`useEffect(() => {
+  console.log("connect");
+  socket.connect();
+  return () => {
+    console.log("disconnect");
+    socket.disconnect();
+  };
+}, []);
+
+// Development, μέσα σε <StrictMode>. Τι τυπώνεται στο πρώτο mount;`}
+  options={[
+    "connect, disconnect, connect",
+    "connect",
+    "connect, connect",
+    "Τίποτα μέχρι το πρώτο event"
+  ]}
+  correctOptionIndex={0}
+  answer="connect → disconnect → connect"
+  explanation="Στο development, το StrictMode κάνει mount → unmount → mount σε κάθε component, για να αποκαλύψει effects χωρίς σωστό cleanup. Με σωστό cleanup το αποτέλεσμα είναι μία ενεργή σύνδεση, όπως στο production. Αν έβλεπες δύο ενεργές συνδέσεις, αυτό θα σήμαινε ότι λείπει το cleanup. Η λύση είναι να διορθώσεις το cleanup, όχι να βγάλεις το StrictMode ή να βάλεις ένα «ref για να τρέξει μία φορά»."
+/>
+
+## useSocketEvent: subscribe με σωστό cleanup
+
+Κάθε component που θέλει ένα event κάνει subscribe στο mount και unsubscribe στο unmount. Το κρίσιμο είναι το `off` να αφαιρεί **ακριβώς τον ίδιο** listener:
+
+```tsx
+import { useEffect, useEffectEvent } from "react";
+
+export function useSocketEvent<E extends keyof ServerToClientEvents>(
+  event: E,
+  handler: ServerToClientEvents[E],
+) {
+  // useEffectEvent: ο listener βλέπει πάντα τα τελευταία props/state,
+  // χωρίς να ξαναγίνεται subscribe σε κάθε render
+  const onEvent = useEffectEvent(handler);
+
+  useEffect(() => {
+    // Το "as never" χρειάζεται μόνο εδώ: το TypeScript δεν μπορεί να συνδέσει ένα generic E
+    // με τους conditional τύπους του Socket.IO. Όποιος καλεί το hook έχει πλήρεις τύπους.
+    socket.on(event, onEvent as never);
+    return () => {
+      socket.off(event, onEvent as never); // ίδια reference → αφαιρείται σωστά
+    };
+  }, [event]);
+}
+```
+
+```tsx
+function NotificationBell() {
+  const [count, setCount] = useState(0);
+  useSocketEvent("notification:new", () => setCount((c) => c + 1)); // typed payload
+  return <span aria-label={`${count} νέες ειδοποιήσεις`}>{count}</span>;
+}
+```
+
+Δύο λάθη που αυτό το hook αποφεύγει:
+
+- **`socket.off("event")` χωρίς handler** αφαιρεί **όλους** τους listeners του event, και όχι μόνο αυτόν του component. Κάποιο άλλο component σταματά «μυστηριωδώς» να παίρνει updates.
+- **Stale closure**: αν ο handler διάβαζε props/state και ήταν δηλωμένος μόνο μία φορά (`[]` deps), θα έβλεπε για πάντα τις τιμές του πρώτου render. Αν όμως έβαζες τον handler στα deps, θα έκανες unsubscribe/subscribe σε κάθε render. Το `useEffectEvent` (React 19.2) λύνει και τα δύο: σταθερό subscription, φρέσκες τιμές. Σε παλιότερη React το ίδιο γίνεται με ένα `useRef` που κρατά τον τελευταίο handler.
+
+### Connection status
+
+```tsx
+import { useSyncExternalStore } from "react";
+
+function subscribe(onChange: () => void) {
+  socket.on("connect", onChange);
+  socket.on("disconnect", onChange);
+  return () => {
+    socket.off("connect", onChange);
+    socket.off("disconnect", onChange);
+  };
+}
+
+export function useSocketConnected() {
+  // external store → useSyncExternalStore (το είδες στο State Libraries)
+  return useSyncExternalStore(subscribe, () => socket.connected, () => false);
+}
+
+function ConnectionBanner() {
+  const connected = useSocketConnected();
+  if (connected) return null;
+  return <div role="status">Επανασύνδεση…</div>;
+}
+```
+
+## Real-time + TanStack Query
+
+Το πιο σημαντικό σχεδιαστικό σημείο: τα events **δεν** αντικαθιστούν το server state που ήδη διαχειρίζεσαι με TanStack Query (μάθημα Data Fetching). Το **ενημερώνουν**. Υπάρχουν δύο στρατηγικές:
+
+```txt
+1. Το event περιέχει τα δεδομένα  → setQueryData: το cache αλλάζει αμέσως, χωρίς request
+2. Το event λέει μόνο «κάτι άλλαξε» → invalidateQueries: refetch από το REST API
+```
+
+```tsx
+function useProjectRealtime(projectId: string) {
+  const queryClient = useQueryClient();
+  const tasksKey = ["projects", projectId, "tasks"];
+
+  // 1. Πλήρες payload → απευθείας στο cache
+  useSocketEvent("task:created", (task) => {
+    if (task.projectId !== projectId) return;
+    queryClient.setQueryData<TaskDto[]>(tasksKey, (old = []) =>
+      old.some((t) => t.id === task.id) ? old : [task, ...old], // dedupe: το event μπορεί να έρθει 2 φορές
+    );
+  });
+
+  // 2. «Άλλαξε κάτι» → refetch
+  useSocketEvent("project:updated", ({ id }) => {
+    if (id === projectId) queryClient.invalidateQueries({ queryKey: ["projects", projectId] });
+  });
+}
+```
+
+Το **dedupe** είναι απαραίτητο. Ο χρήστης που δημιούργησε το task ίσως το έχει ήδη στο cache (από το response του `POST` ή από optimistic update), και μετά φτάνει και το event. Χωρίς έλεγχο, το task εμφανίζεται δύο φορές.
+
+Η στρατηγική 2 είναι πιο απλή και πάντα σωστή: η πηγή αλήθειας μένει το REST API. Η 1 είναι πιο γρήγορη αλλά πρέπει να ξέρεις πού ακριβώς μπαίνει το νέο στοιχείο (ταξινόμηση, φίλτρα, σελίδα). Πολλές ομάδες ξεκινούν με invalidate και κάνουν `setQueryData` μόνο για τα events που το δικαιολογούν (chat, live counters).
+
+## Rooms & reconnect
+
+Στο Socket.IO, τα rooms είναι **ανά σύνδεση στον server**. Μετά από reconnect η σύνδεση είναι νέα, και ο client **δεν είναι πια σε κανένα room**. Αν κάνεις join μόνο στο mount, μετά την πρώτη διακοπή του δικτύου η σελίδα σταματά να ενημερώνεται, χωρίς κανένα error.
+
+```tsx
+function useProjectRoom(projectId: string) {
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    const join = () => {
+      socket.emit("project:join", projectId, (res) => {
+        if (!res.ok) console.error("join failed", res.error);
+      });
+      // Ό,τι έγινε όσο ήμασταν offline χάθηκε: συγχρονισμός από το REST
+      queryClient.invalidateQueries({ queryKey: ["projects", projectId] });
+    };
+
+    if (socket.connected) join();
+    socket.on("connect", join); // ΚΑΘΕ (re)connect → join ξανά
+    return () => {
+      socket.off("connect", join);
+      // προαιρετικά: socket.emit("project:leave", projectId)
+    };
+  }, [projectId, queryClient]);
+}
+```
+
+Αυτό είναι ο κανόνας από το μάθημα WebSockets στην πράξη: **το WebSocket ειδοποιεί, η βάση (μέσω REST) είναι η αλήθεια**. Στο reconnect δεν προσπαθείς να «ξαναπάρεις» τα χαμένα events. Κάνεις refetch.
+
+<Exercise
+  question="Μια live σελίδα project δουλεύει τέλεια, αλλά αφού ο χρήστης κλείσει και ανοίξει το laptop, σταματά να δείχνει νέα tasks. Το connection banner λέει «συνδεδεμένος». Πιο πιθανή αιτία;"
+  options={[
+    "Το join στο room γίνεται μόνο στο mount. Μετά το reconnect η νέα σύνδεση δεν είναι στο room. Λύση: join σε κάθε 'connect' event, και invalidate για τα δεδομένα που χάθηκαν.",
+    "Το socket.io-client δεν υποστηρίζει reconnect.",
+    "Το TanStack Query έχει πολύ μεγάλο staleTime."
+  ]}
+  correctOptionIndex={0}
+  explanation="Η σύνδεση αποκαταστάθηκε (γι' αυτό το banner είναι ΟΚ), αλλά τα rooms ζουν στον server ανά σύνδεση. Η νέα σύνδεση δεν τα έχει, οπότε ο server δεν στέλνει τα events του project. Επιπλέον, ό,τι έγινε όσο ήταν offline δεν θα έρθει ποτέ ως event: χρειάζεται refetch."
+/>
+
+## Αποστολή με acknowledgement
+
+```tsx
+function ChatInput({ roomId }: { roomId: string }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setSending(true);
+    try {
+      // Promise που περιμένει την απάντηση του server, με timeout
+      const res = await socket.timeout(5000).emitWithAck("chat:send", { roomId, text });
+      if (res.ok) setText("");
+      else setError(res.error);
+    } catch {
+      setError("Ο server δεν απάντησε. Δοκίμασε ξανά.");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit}>
+      <input value={text} onChange={(e) => setText(e.target.value)} aria-label="Μήνυμα" />
+      <button disabled={sending || !text.trim()}>Αποστολή</button>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  );
+}
+```
+
+Χωρίς acknowledgement, ένα `emit` σε σύνδεση που μόλις «έπεσε» χάνεται σιωπηλά, και ο χρήστης νομίζει ότι το μήνυμα στάλθηκε. Το μήνυμα εμφανίζεται στη λίστα όταν φτάσει το `chat:message` broadcast από τον server, που είναι ήδη αποθηκευμένο. Για άμεσο feedback μπορείς να το δείξεις «pending» μέχρι να έρθει (το ίδιο pattern με τα optimistic updates).
+
+## SSE με EventSource
+
+Για ροή μόνο από τον server (progress, logs, feed), το SSE δεν χρειάζεται βιβλιοθήκη ούτε στον client:
+
+```tsx
+type Progress = { jobId: string; progress: number };
+
+export function useJobProgress(jobId: string | null) {
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [status, setStatus] = useState<"idle" | "streaming" | "done" | "error">("idle");
+
+  useEffect(() => {
+    if (!jobId) return;
+    setStatus("streaming");
+
+    // withCredentials: στέλνει cookies. Το EventSource ΔΕΝ στέλνει custom headers (Authorization)
+    const source = new EventSource(`/api/jobs/${jobId}/events`, { withCredentials: true });
+
+    source.addEventListener("progress", (e) => setProgress(JSON.parse(e.data) as Progress)); // "event: progress"
+    source.addEventListener("done", () => {
+      setStatus("done");
+      source.close(); // αλλιώς ο browser θα ξανασυνδεθεί μόνος του
+    });
+    source.onerror = () => {
+      // Ο browser κάνει ΑΥΤΟΜΑΤΟ reconnect. CLOSED σημαίνει ότι τα παράτησε (π.χ. 401/404)
+      if (source.readyState === EventSource.CLOSED) setStatus("error");
+    };
+
+    return () => source.close(); // unmount ή αλλαγή jobId → κλείσε τη σύνδεση
+  }, [jobId]);
+
+  return { progress, status };
+}
+```
+
+Το `EventSource` έχει έναν περιορισμό που ρωτάνε: **δεν στέλνει headers**, άρα όχι `Authorization: Bearer`. Επιλογές: cookie auth (`withCredentials`), ένα βραχύβιο token για το stream στο URL, ή `fetch` με streaming response. Το τελευταίο είναι και ο τρόπος που τα AI chat UIs διαβάζουν tokens (βλ. μάθημα Streaming responses στο UI, στο AI track):
+
+```ts
+const res = await fetch("/api/chat", { method: "POST", body, headers: { Authorization: `Bearer ${token}` }, signal });
+const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+for (;;) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  appendChunk(value); // ή parse των "data: ..." γραμμών
+}
+```
+
+## Native WebSocket hook
+
+Όταν ο server είναι σκέτο WebSocket (π.χ. δημόσιο API τιμών, ή server με `ws`), δεν έχεις Socket.IO για reconnect. Το γράφεις μόνος σου, με **exponential backoff και jitter**:
+
+```tsx
+export function useWebSocket(url: string, onMessage: (data: unknown) => void) {
+  const handle = useEffectEvent(onMessage);
+  const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    let ws: WebSocket | null = null;
+    let retry = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false; // ΔΕΝ κάνουμε reconnect όταν κλείνουμε εμείς (unmount)
+
+    const connect = () => {
+      ws = new WebSocket(url);
+      ws.onopen = () => {
+        retry = 0;
+        setConnected(true);
+      };
+      ws.onmessage = (e) => handle(JSON.parse(e.data as string));
+      ws.onclose = () => {
+        setConnected(false);
+        if (stopped) return;
+        // 1s, 2s, 4s... έως 30s, με τυχαίο ±50% ώστε να μην ξανασυνδεθούν όλοι οι clients μαζί
+        const delay = Math.min(30_000, 1000 * 2 ** retry++) * (0.5 + Math.random() / 2);
+        timer = setTimeout(connect, delay);
+      };
+    };
+
+    connect();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      ws?.close();
+    };
+  }, [url]);
+
+  return connected;
+}
+```
+
+Το **jitter** (το τυχαίο κομμάτι) δεν είναι λεπτομέρεια. Όταν ο server κάνει restart, 10.000 clients χάνουν τη σύνδεση την ίδια στιγμή. Χωρίς jitter ξανασυνδέονται όλοι μαζί, στο 1s, στο 2s, στο 4s, και ρίχνουν τον server ξανά (thundering herd).
+
+## Events υψηλής συχνότητας
+
+Τιμές μετοχών, θέσεις cursors σε collaborative editor, telemetry: δεκάδες events ανά δευτερόλεπτο. Ένα `setState` ανά event σημαίνει δεκάδες renders ανά δευτερόλεπτο σε μεγάλο κομμάτι του δέντρου.
+
+```tsx
+function useThrottledPrices() {
+  const latest = useRef(new Map<string, number>()); // μαζεύει χωρίς re-render
+  const [prices, setPrices] = useState<Map<string, number>>(new Map());
+
+  useSocketEvent("price:tick", ({ symbol, price }) => {
+    latest.current.set(symbol, price);
+  });
+
+  useEffect(() => {
+    const id = setInterval(() => setPrices(new Map(latest.current)), 250); // 4 renders/sec το πολύ
+    return () => clearInterval(id);
+  }, []);
+
+  return prices;
+}
+```
+
+Κρατάς τα events σε ref και κάνεις render σε σταθερό ρυθμό (ή με `requestAnimationFrame`). Συνδυάζεται με όσα είδες στο Performance: memo στις γραμμές της λίστας ώστε να ξανα-renderάρουν μόνο όσες άλλαξαν, και virtualization για μεγάλες λίστες.
+
+## Πώς απαντάς στη συνέντευξη
+
+«How do you handle WebSockets in a React app?»
+
+> I open one connection per tab, created outside components as a module singleton with `autoConnect: false`, and a small component near the root connects after login and disconnects on logout or unmount. The `auth` option is a function, so every reconnect sends a fresh token. Components only subscribe, through a `useSocketEvent` hook that registers in an effect and removes exactly the same listener in cleanup; `useEffectEvent` keeps the handler fresh without resubscribing on every render. StrictMode connecting, disconnecting and connecting again in development is expected, and it's what proves the cleanup is right. Events don't replace server state: they update the TanStack Query cache, with `setQueryData` when the event carries the data — deduplicated, because the same item can arrive twice — or `invalidateQueries` when it only signals a change. Rooms are per connection, so I rejoin on every `connect` event and refetch, since events missed while offline never come back. Sends use acknowledgements with a timeout. For one-way streams I use `EventSource`, which reconnects on its own but can't send auth headers. For a plain WebSocket I write reconnect with exponential backoff and jitter. And for high-frequency events I buffer in a ref and render at a fixed rate.
+
+<Flashcards
+  title="Real-time στη React — interview drills"
+  cards={[
+    {
+      question: "Πού δημιουργείς τη σύνδεση;",
+      answer: "Μία φορά ανά tab, έξω από τα components (module singleton ή Provider κοντά στη ρίζα). Τα components μόνο κάνουν subscribe σε events. Socket ανά component = πολλαπλές συνδέσεις και διπλά events."
+    },
+    {
+      question: "Γιατί connect → disconnect → connect στο development;",
+      answer: "Το StrictMode κάνει mount → unmount → mount για να ελέγξει ότι τα effects έχουν σωστό cleanup. Με σωστό cleanup μένει μία σύνδεση. Δεν το «λύνεις» βγάζοντας το StrictMode."
+    },
+    {
+      question: "Γιατί socket.off(event, handler) με τον ίδιο handler;",
+      answer: "Το socket.off(event) χωρίς handler αφαιρεί ΟΛΟΥΣ τους listeners του event, και άλλα components σταματούν να παίρνουν updates. Αφαιρείς μόνο τη δική σου reference."
+    },
+    {
+      question: "setQueryData ή invalidateQueries σε ένα event;",
+      answer: "setQueryData όταν το event περιέχει τα δεδομένα και ξέρεις πού μπαίνουν (με dedupe). invalidateQueries όταν σημαίνει απλώς «άλλαξε κάτι»: απλούστερο και πάντα σωστό, με κόστος ένα request."
+    },
+    {
+      question: "Τι πρέπει να γίνει σε κάθε reconnect;",
+      answer: "Join ξανά στα rooms (είναι ανά σύνδεση στον server), φρέσκο token (auth ως function), και refetch/invalidate, γιατί τα events που χάθηκαν όσο ήσουν offline δεν θα έρθουν ποτέ."
+    },
+    {
+      question: "Περιορισμοί του EventSource;",
+      answer: "Μόνο GET, μόνο server → client, χωρίς custom headers (όχι Authorization). Auth με cookies (withCredentials) ή fetch με streaming. Πλεονέκτημα: αυτόματο reconnect από τον browser."
+    },
+    {
+      question: "Γιατί jitter στο reconnect backoff;",
+      answer: "Για να μην ξανασυνδεθούν χιλιάδες clients ταυτόχρονα μετά από restart του server (thundering herd) και τον ρίξουν ξανά."
+    }
+  ]}
+/>
+
+<TrainingLab
+  title="Live project board στον client"
+  scenario="Χτίσε το frontend για το live project board του μαθήματος Real-time με Express: tasks που εμφανίζονται αμέσως, chat ομάδας, connection banner και live progress ενός export με SSE."
+  outcomes={[
+    "Να διαχειρίζεσαι μία σύνδεση με σωστό κύκλο ζωής και cleanup.",
+    "Να συνδυάζεις real-time events με το TanStack Query cache χωρίς διπλότυπα.",
+    "Να αντέχει το UI σε διακοπές δικτύου χωρίς να χάνει δεδομένα."
+  ]}
+  steps={[
+    "lib/socket.ts με typed socket, autoConnect: false και auth ως function. SocketLifecycle που συνδέεται μετά το login.",
+    "useSocketEvent με useEffectEvent, και NotificationBell που το χρησιμοποιεί. Έλεγξε στο StrictMode ότι μένει μία σύνδεση.",
+    "useSocketConnected με useSyncExternalStore και ConnectionBanner.",
+    "useProjectRoom: join σε κάθε connect + invalidate. task:created → setQueryData με dedupe.",
+    "ChatInput με emitWithAck και timeout, με μήνυμα λάθους για timeout.",
+    "useJobProgress με EventSource για το export, με close στο done και στο unmount.",
+    "DevTools → Network → Offline για 30 δευτερόλεπτα, δημιούργησε task από άλλο browser, γύρνα online και επιβεβαίωσε ότι εμφανίζεται."
+  ]}
+  checkpoints={[
+    "Στο Network tab υπάρχει μία WebSocket σύνδεση, όσα components κι αν ακούν events.",
+    "Ο δημιουργός ενός task το βλέπει μία φορά, όχι δύο.",
+    "Μετά από offline/online η σελίδα δείχνει ό,τι έγινε στο ενδιάμεσο και συνεχίζει να ενημερώνεται."
+  ]}
+  mistakes={[
+    "io() μέσα σε component χωρίς cleanup.",
+    "socket.off(event) χωρίς handler.",
+    "Join στο room μόνο στο mount.",
+    "Events ως πηγή αλήθειας αντί για ειδοποίηση + refetch.",
+    "Ένα setState ανά event σε ροή υψηλής συχνότητας.",
+    "Reconnect χωρίς backoff και jitter σε native WebSocket."
+  ]}
+  mastery="Το μάθημα πέτυχε όταν το real-time UI σου έχει μία σύνδεση, σωστό cleanup, δεν δείχνει διπλότυπα και επανέρχεται σωστά μετά από κάθε διακοπή δικτύου."
+/>

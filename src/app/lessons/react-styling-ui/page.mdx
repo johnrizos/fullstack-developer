@@ -1,0 +1,357 @@
+# Styling, UI Kits & Animation
+
+Ένα React project πρέπει να απαντήσει νωρίς σε τρεις ερωτήσεις: **πώς γράφουμε CSS**, **από πού έρχονται τα components** (buttons, dialogs, dropdowns) και **πώς κάνουμε animations**. Κάθε επιλογή έχει trade-offs σε performance, accessibility και ταχύτητα ανάπτυξης. Στα interviews: «Tailwind ή CSS Modules;», «τι είναι headless UI;», «γιατί όχι CSS-in-JS με Server Components;», «πώς φτιάχνεις προσβάσιμο modal;».
+
+## Τι πρέπει να μπορείς στο τέλος
+
+- να συγκρίνεις Tailwind, CSS Modules και CSS-in-JS με κριτήρια,
+- να γράφεις component variants με Tailwind (`cn`, `cva`),
+- να εξηγείς τι είναι headless UI και γιατί δεν γράφεις μόνος σου dialog/dropdown,
+- να ξέρεις πώς δουλεύει το shadcn/ui και σε τι διαφέρει από ένα component library,
+- να κάνεις animations με Motion, συμπεριλαμβανομένων exit animations,
+- να σέβεσαι το `prefers-reduced-motion`.
+
+## Τρεις τρόποι να γράψεις CSS
+
+| | Tailwind CSS | CSS Modules | CSS-in-JS (styled-components, Emotion) |
+|---|---|---|---|
+| Πού γράφεις | Utility classes στο JSX | `.module.css` αρχείο ανά component | Template literals μέσα στο JS |
+| Scoping | Δεν χρειάζεται (utilities) | Αυτόματο (hashed class names) | Αυτόματο |
+| Runtime κόστος | Μηδέν (CSS στο build) | Μηδέν | Υπάρχει (styles παράγονται στον browser) |
+| Server Components | Ναι | Ναι | Οι runtime βιβλιοθήκες απαιτούν Client Components |
+| Dynamic styles | Με conditional classes / CSS variables | Με conditional classes / CSS variables | Εύκολα με props |
+
+Η τάση στην αγορά είναι ξεκάθαρη: **Tailwind** στα περισσότερα νέα projects, **CSS Modules** όπου η ομάδα προτιμά «κανονικό» CSS. Τα runtime CSS-in-JS (styled-components, Emotion) τα βρίσκεις σε πολλά υπάρχοντα codebases, αλλά υποχωρούν: έχουν runtime κόστος και δεν δουλεύουν σε Server Components. Το styled-components μπήκε σε maintenance mode το 2025. Υπάρχουν zero-runtime εναλλακτικές με παρόμοια εμπειρία (vanilla-extract, Panda CSS, StyleX).
+
+### CSS Modules
+
+```css
+/* Button.module.css */
+.button { padding: 0.5rem 1rem; border-radius: 0.5rem; }
+.primary { background: var(--color-brand); color: white; }
+```
+
+```tsx
+import styles from "./Button.module.css";
+
+export function Button({ primary, ...props }: { primary?: boolean } & React.ComponentProps<"button">) {
+  return <button className={`${styles.button} ${primary ? styles.primary : ""}`} {...props} />;
+}
+// Το build παράγει μοναδικά ονόματα (π.χ. Button_primary__x7f2a): καμία σύγκρουση με άλλα .primary
+```
+
+### Tailwind CSS
+
+```tsx
+<button className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 focus-visible:outline-2 disabled:opacity-50">
+  Αποθήκευση
+</button>
+```
+
+Στο Tailwind v4 η ρύθμιση γίνεται **στο CSS**, όχι σε `tailwind.config.js`:
+
+```css
+/* app.css */
+@import "tailwindcss";
+
+@theme {
+  --color-brand: oklch(0.55 0.2 260);  /* → bg-brand, text-brand, border-brand... */
+  --font-display: "Inter", sans-serif; /* → font-display */
+}
+```
+
+Τα συνήθη παράπονα («άσχημο JSX», «επανάληψη») λύνονται με **components**: δεν επαναλαμβάνεις τα classes, φτιάχνεις ένα `<Button>` μία φορά.
+
+## Variants με cn() και cva
+
+Δύο μικρές βιβλιοθήκες που θα βρεις σχεδόν σε κάθε Tailwind + React project:
+
+```tsx
+// lib/utils.ts
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+
+// clsx: conditional classes. twMerge: λύνει συγκρούσεις (το τελευταίο px-* κερδίζει)
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+```
+
+```tsx
+import { cva, type VariantProps } from "class-variance-authority";
+
+const buttonVariants = cva(
+  "inline-flex items-center rounded-lg font-medium transition-colors disabled:opacity-50",
+  {
+    variants: {
+      variant: {
+        primary: "bg-blue-600 text-white hover:bg-blue-700",
+        outline: "border border-gray-300 hover:bg-gray-50",
+        ghost: "hover:bg-gray-100",
+      },
+      size: { sm: "h-8 px-3 text-sm", md: "h-10 px-4", lg: "h-12 px-6 text-lg" },
+    },
+    defaultVariants: { variant: "primary", size: "md" },
+  },
+);
+
+type ButtonProps = React.ComponentProps<"button"> & VariantProps<typeof buttonVariants>;
+
+export function Button({ className, variant, size, ...props }: ButtonProps) {
+  return <button className={cn(buttonVariants({ variant, size }), className)} {...props} />;
+}
+
+// <Button variant="outline" size="sm" className="w-full">...</Button>
+// Typed: variant="outlined" → TypeScript error
+```
+
+<PredictOutput
+  title="Γιατί χρειάζεται το twMerge;"
+  code={`// Χωρίς twMerge:
+const className = clsx("px-4 py-2 bg-blue-600", "px-8");
+// → "px-4 py-2 bg-blue-600 px-8"
+
+<button className={className}>OK</button>
+
+// Ποιο horizontal padding θα έχει το κουμπί;`}
+  options={[
+    "Απρόβλεπτο: εξαρτάται από τη σειρά των κανόνων στο παραγόμενο CSS, όχι από τη σειρά στο class attribute",
+    "px-8, γιατί είναι τελευταίο στο string",
+    "px-4, γιατί είναι πρώτο",
+    "Και τα δύο αθροίζονται"
+  ]}
+  correctOptionIndex={0}
+  answer="Απρόβλεπτο"
+  explanation="Στο CSS, όταν δύο κανόνες έχουν ίδια specificity, κερδίζει αυτός που δηλώθηκε αργότερα στο stylesheet. Η σειρά των classes στο attribute δεν παίζει ρόλο. Το twMerge αφαιρεί το px-4 και κρατά μόνο το px-8, ώστε ένα className prop να κάνει override με προβλέψιμο τρόπο."
+/>
+
+## Headless UI: μη γράφεις μόνος σου dialog
+
+Ένα «απλό» modal που πρέπει να είναι σωστό:
+
+```txt
+✓ Focus μέσα στο dialog όταν ανοίγει (focus trap: το Tab δεν βγαίνει έξω)
+✓ Επιστροφή focus στο κουμπί που το άνοιξε όταν κλείνει
+✓ Κλείσιμο με Escape, και με click έξω
+✓ role="dialog", aria-modal, aria-labelledby
+✓ Scroll lock στο body
+✓ Το υπόλοιπο περιεχόμενο inert για screen readers
+✓ Portal ώστε να μην κόβεται από overflow: hidden γονέων
+```
+
+Αυτά τα λύνουν οι **headless** βιβλιοθήκες: δίνουν **συμπεριφορά και accessibility χωρίς styles**, και εσύ βάζεις την εμφάνιση.
+
+```tsx
+import * as Dialog from "@radix-ui/react-dialog";
+
+export function DeleteDialog({ onConfirm }: { onConfirm: () => void }) {
+  return (
+    <Dialog.Root>
+      <Dialog.Trigger className="btn-danger">Διαγραφή</Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 bg-black/50" />
+        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-1/2 rounded-xl bg-white p-6">
+          <Dialog.Title>Διαγραφή project;</Dialog.Title>
+          <Dialog.Description>Η ενέργεια δεν αναιρείται.</Dialog.Description>
+          <Dialog.Close>Άκυρο</Dialog.Close>
+          <button onClick={onConfirm}>Διαγραφή</button>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+// Focus trap, Escape, aria attributes, portal, scroll lock: όλα έτοιμα
+```
+
+Οι πιο γνωστές headless βιβλιοθήκες: **Radix UI**, **React Aria** (Adobe, πολύ αυστηρή στο a11y), **Base UI** (από την ομάδα του MUI και του Radix), **Headless UI** (από την ομάδα του Tailwind).
+
+> Πριν πας σε βιβλιοθήκη, έλεγξε τι δίνει πλέον ο browser: το native `<dialog>` με `showModal()` έχει focus trap, Escape και top layer, και το `popover` attribute καλύπτει απλά popovers. Για dropdown menus, comboboxes και tooltips με σωστό keyboard navigation, η βιβλιοθήκη εξακολουθεί να αξίζει.
+
+## shadcn/ui: «copy, don't install»
+
+Το **shadcn/ui** είναι η πιο δημοφιλής επιλογή σε νέα React projects, και δεν είναι component library με τη συνηθισμένη έννοια:
+
+```bash
+npx shadcn@latest init
+npx shadcn@latest add button dialog form
+# → δημιουργεί components/ui/button.tsx, dialog.tsx, form.tsx ΜΕΣΑ στο repo σου
+```
+
+- Ο κώδικας **αντιγράφεται στο project σου**: δεν υπάρχει dependency `shadcn` στο runtime. Τον διαβάζεις, τον αλλάζεις, είναι δικός σου.
+- Χτισμένο πάνω σε **Radix UI (ή Base UI) + Tailwind + cva**, δηλαδή ό,τι είδες παραπάνω.
+- Έχει έτοιμο `Form` component που δένει με React Hook Form + Zod.
+
+Trade-off: η ευελιξία είναι πλήρης, αλλά τα updates δεν έρχονται με `npm update`. Αν θες τις βελτιώσεις μιας νέας έκδοσης, τις περνάς μόνος σου.
+
+### Πλήρη component libraries
+
+| Library | Χαρακτήρας |
+|---|---|
+| **MUI** (Material UI) | Πολύ πλήρης, Material Design, δημοφιλής σε enterprise / admin panels |
+| **Mantine** | Πλούσιο σε components και hooks, καλή DX |
+| **Chakra UI** | Style props, εύκολη θεματοποίηση |
+| **Ant Design** | Πολλά data-heavy components (tables, forms), δημοφιλές σε admin |
+
+Πότε: εσωτερικά εργαλεία και dashboards όπου η ταχύτητα μετράει περισσότερο από τη μοναδική εμφάνιση. Για προϊόντα με δικό τους design system: headless + δικά σου styles (ή shadcn).
+
+## Animation με Motion
+
+Για απλά πράγματα (hover, fade, transform) αρκούν τα **CSS transitions**. Όταν χρειάζεσαι exit animations, layout animations ή gestures, η βιβλιοθήκη είναι το **Motion** (πρώην Framer Motion):
+
+```bash
+npm install motion
+```
+
+```tsx
+import { AnimatePresence, motion } from "motion/react";
+
+function Toast({ message, visible }: { message: string; visible: boolean }) {
+  return (
+    <AnimatePresence>
+      {visible && (
+        <motion.div
+          key="toast"
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 20 }}   // τρέχει ΠΡΙΝ αφαιρεθεί από το DOM
+          transition={{ duration: 0.2 }}
+        >
+          {message}
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+```
+
+Γιατί το `AnimatePresence`: όταν το `visible` γίνει `false`, το React αφαιρεί αμέσως το element. Δεν υπάρχει πια κάτι να κάνει animate. Το `AnimatePresence` το κρατά στο DOM μέχρι να τελειώσει το `exit` animation.
+
+```tsx
+// Layout animation: όταν αλλάζει η θέση/μέγεθος, κάνει animate αυτόματα
+<motion.li layout key={item.id}>{item.title}</motion.li>
+```
+
+Κανόνες performance και accessibility:
+
+- Κάνε animate κυρίως **`transform` και `opacity`**. Τα `width`, `height`, `top`, `left` προκαλούν layout σε κάθε frame (το είδες στο CSS Transitions & Animations).
+- Σεβάσου το **`prefers-reduced-motion`**: σε ορισμένους χρήστες οι κινήσεις προκαλούν ζαλάδα ή ναυτία.
+
+```tsx
+import { MotionConfig } from "motion/react";
+
+// Στη ρίζα της app: σέβεται τη ρύθμιση του λειτουργικού για όλα τα motion components
+<MotionConfig reducedMotion="user">
+  <App />
+</MotionConfig>
+```
+
+## Μικρότερα αλλά πανταχού παρόντα
+
+- **Icons:** `lucide-react` (το default του shadcn), `react-icons`. Import ανά icon ώστε να γίνεται tree-shaking.
+- **Toasts:** `sonner`, `react-hot-toast`.
+- **Charts:** `recharts`, `visx`, `nivo`.
+- **Tables:** **TanStack Table** (headless: sorting, filtering, pagination), με virtualization από **TanStack Virtual** για μεγάλες λίστες.
+- **Dates:** `date-fns` ή `dayjs` αντί για το βαρύ `moment` (ή το native `Intl.DateTimeFormat`).
+
+<Exercise
+  question="Χρειάζεσαι dropdown menu με keyboard navigation (βελάκια, Home/End, typeahead), σωστά ARIA roles και κλείσιμο με Escape. Τι κάνεις;"
+  options={[
+    "Headless primitive (Radix DropdownMenu, React Aria Menu) με δικά σου styles, ή το έτοιμο του shadcn/ui.",
+    "Ένα div με onClick που αλλάζει useState και ένα ul από κάτω.",
+    "Native <select>, αφού κάνει το ίδιο."
+  ]}
+  correctOptionIndex={0}
+  explanation="Ένα σωστό menu έχει πολύπλοκο keyboard και ARIA behavior (WAI-ARIA Menu pattern). Οι headless βιβλιοθήκες το δίνουν δοκιμασμένο. Το div με onClick δεν είναι προσβάσιμο από πληκτρολόγιο. Το <select> είναι για επιλογή τιμής σε φόρμα, όχι για menu ενεργειών."
+/>
+
+<Exercise
+  question="Μεταφέρεις ένα app με styled-components σε Next.js App Router. Τα components με styles πρέπει όλα να γίνουν 'use client'. Γιατί;"
+  options={[
+    "Το runtime CSS-in-JS παράγει styles με JavaScript κατά το render και χρειάζεται React context, που δεν υπάρχουν σε Server Components. Λύση: CSS Modules, Tailwind ή zero-runtime CSS-in-JS.",
+    "Επειδή τα Server Components δεν υποστηρίζουν καθόλου CSS.",
+    "Επειδή το styled-components δεν υποστηρίζει TypeScript."
+  ]}
+  correctOptionIndex={0}
+  explanation="Τα Server Components δεν τρέχουν στον browser και δεν έχουν context/state. Οι λύσεις που παράγουν CSS στο build (Tailwind, CSS Modules, vanilla-extract, Panda) δουλεύουν παντού και δεν προσθέτουν JavaScript στο bundle."
+/>
+
+<Exercise
+  question="Ένα toast εξαφανίζεται απότομα αντί να κάνει fade out, παρότι έχεις βάλει exit={{ opacity: 0 }}. Πιο πιθανή αιτία;"
+  options={[
+    "Λείπει το <AnimatePresence> γύρω από το conditional render (ή το child δεν έχει σταθερό key).",
+    "Το opacity δεν μπορεί να γίνει animate.",
+    "Πρέπει να χρησιμοποιήσεις setTimeout πριν το setVisible(false)."
+  ]}
+  correctOptionIndex={0}
+  explanation="Χωρίς AnimatePresence, το React αφαιρεί το element αμέσως και το exit animation δεν τρέχει ποτέ. Το AnimatePresence παρακολουθεί τα children με βάση το key και τα κρατά στο DOM μέχρι να τελειώσει το exit."
+/>
+
+## Πώς απαντάς στη συνέντευξη
+
+«How do you approach styling and UI components in a React project?»
+
+> For CSS I default to Tailwind, or CSS Modules if the team prefers plain CSS. Both compile to static CSS, have no runtime cost and work with Server Components, which runtime CSS-in-JS like styled-components doesn't. With Tailwind I avoid repetition by building components, use a `cn` helper with tailwind-merge so a `className` prop overrides predictably, and `cva` for typed variants. For interactive components like dialogs, menus and comboboxes I never hand-roll the behaviour: focus trapping, focus return, keyboard navigation and ARIA are easy to get wrong, so I use headless primitives like Radix or React Aria, often through shadcn/ui, which copies the component source into the repo so we own and can change it. For a fast internal tool I might pick a full library like MUI or Mantine instead. For animation I use CSS transitions for simple cases and Motion when I need exit or layout animations, I animate transform and opacity only, and I respect `prefers-reduced-motion`.
+
+<Flashcards
+  title="Styling, UI kits & animation — interview drills"
+  cards={[
+    {
+      question: "Tailwind vs CSS Modules vs CSS-in-JS;",
+      answer: "Tailwind: utilities, μηδέν runtime, γρήγορη ανάπτυξη. CSS Modules: κανονικό CSS με αυτόματο scoping, μηδέν runtime. Runtime CSS-in-JS: εύκολα dynamic styles, αλλά runtime κόστος και δεν δουλεύει σε Server Components."
+    },
+    {
+      question: "Τι κάνουν τα clsx, tailwind-merge και cva;",
+      answer: "clsx: conditional class strings. tailwind-merge: λύνει συγκρούσεις Tailwind classes (το τελευταίο κερδίζει), ώστε το className override να είναι προβλέψιμο. cva: typed variants (variant, size) για components."
+    },
+    {
+      question: "Τι είναι headless UI;",
+      answer: "Βιβλιοθήκες που δίνουν συμπεριφορά και accessibility (focus management, keyboard, ARIA) χωρίς styles. Π.χ. Radix, React Aria, Base UI, Headless UI. Εσύ ορίζεις την εμφάνιση."
+    },
+    {
+      question: "Σε τι διαφέρει το shadcn/ui από το MUI;",
+      answer: "Το shadcn αντιγράφει τον κώδικα των components στο repo σου (Radix/Base UI + Tailwind), οπότε τον ελέγχεις πλήρως αλλά κάνεις μόνος τα updates. Το MUI είναι dependency με δικό του API και theme."
+    },
+    {
+      question: "Τι πρέπει να κάνει ένα προσβάσιμο modal;",
+      answer: "Focus trap, επιστροφή focus στο trigger, Escape για κλείσιμο, role='dialog' + aria-modal + aria-labelledby, scroll lock, inert φόντο, portal. Native <dialog> με showModal() ή headless βιβλιοθήκη."
+    },
+    {
+      question: "Γιατί χρειάζεται το AnimatePresence;",
+      answer: "Όταν ένα element αφαιρείται από το tree, το React το σβήνει αμέσως. Το AnimatePresence το κρατά στο DOM μέχρι να ολοκληρωθεί το exit animation."
+    },
+    {
+      question: "Κανόνες για animations;",
+      answer: "Animate transform και opacity (GPU-friendly, χωρίς layout). Σεβάσου το prefers-reduced-motion (MotionConfig reducedMotion='user'). CSS transitions για τα απλά, Motion για exit/layout/gestures."
+    }
+  ]}
+/>
+
+<TrainingLab
+  title="Mini design system με shadcn-style components"
+  scenario="Σε ένα Vite + React + Tailwind project, φτιάξε ένα μικρό design system: Button με variants, Dialog επιβεβαίωσης, Dropdown menu και toast με animation."
+  outcomes={[
+    "Να χτίζεις typed component variants με cn + cva.",
+    "Να χρησιμοποιείς headless primitives για προσβάσιμα interactive components.",
+    "Να κάνεις animations που σέβονται performance και reduced motion."
+  ]}
+  steps={[
+    "Ρύθμισε Tailwind v4 με @theme (brand color, font).",
+    "cn() helper και Button με cva: variant (primary/outline/ghost) και size (sm/md/lg).",
+    "Confirm dialog με Radix Dialog (ή npx shadcn add dialog) και έλεγξε Tab, Escape και επιστροφή focus.",
+    "Dropdown menu με keyboard navigation και δοκίμασέ το μόνο με πληκτρολόγιο.",
+    "Toast με AnimatePresence (enter + exit) που κάνει animate μόνο transform/opacity.",
+    "MotionConfig reducedMotion='user', και έλεγξέ το ενεργοποιώντας το reduced motion στο λειτουργικό."
+  ]}
+  checkpoints={[
+    "<Button variant='outline' className='w-full'> κάνει override χωρίς συγκρούσεις.",
+    "Όλα τα interactive components δουλεύουν μόνο με πληκτρολόγιο.",
+    "Με reduced motion ενεργό, τα animations απενεργοποιούνται ή μειώνονται."
+  ]}
+  mistakes={[
+    "Χειροποίητο modal χωρίς focus trap και Escape.",
+    "Συγκρουόμενες Tailwind classes χωρίς tailwind-merge.",
+    "Animation σε width/height/top αντί για transform.",
+    "Runtime CSS-in-JS σε Server Components."
+  ]}
+  mastery="Το μάθημα πέτυχε όταν εξηγείς τις επιλογές styling με trade-offs και χτίζεις προσβάσιμα interactive components χωρίς να ξαναγράφεις τη συμπεριφορά τους."
+/>

@@ -1,0 +1,359 @@
+# Forms & Validation: React Hook Form + Zod
+
+Στο μάθημα State & Events έγραψες controlled forms με `useState`. Για δύο πεδία είναι μια χαρά. Για μια φόρμα εγγραφής με 12 πεδία, validation ανά πεδίο, μηνύματα λάθους, server errors και δυναμικές λίστες, ο κώδικας γίνεται χαοτικός. Το de facto stack σε React είναι **React Hook Form** για το form state και **Zod** για το schema. Στα interviews: «controlled vs uncontrolled;», «πού κάνεις validation;», «πώς μοιράζεσαι το schema με τον server;».
+
+## Τι πρέπει να μπορείς στο τέλος
+
+- να εξηγείς γιατί τα controlled forms με `useState` δεν κλιμακώνονται,
+- να γράφεις schema με Zod και να παράγεις τον TypeScript τύπο με `z.infer`,
+- να συνδέεις το schema με React Hook Form μέσω `zodResolver`,
+- να δείχνεις errors με προσβάσιμο τρόπο και να χειρίζεσαι server errors,
+- να δουλεύεις με `Controller` (third-party inputs) και `useFieldArray` (δυναμικές λίστες),
+- να ξέρεις πότε αρκούν τα React 19 form actions χωρίς βιβλιοθήκη.
+
+## Το πρόβλημα με τα χειροκίνητα forms
+
+```tsx
+// Για ΚΑΘΕ πεδίο: state, onChange, error state, touched state, validation...
+const [email, setEmail] = useState("");
+const [emailError, setEmailError] = useState<string | null>(null);
+const [password, setPassword] = useState("");
+const [passwordError, setPasswordError] = useState<string | null>(null);
+// ...x10 πεδία, και κάθε πάτημα πλήκτρου ξανα-renderάρει ΟΛΗ τη φόρμα
+```
+
+Το React Hook Form ακολουθεί άλλη προσέγγιση: τα inputs είναι κυρίως **uncontrolled**, δηλαδή η τιμή ζει στο DOM και η βιβλιοθήκη τη διαβάζει μέσω ref. Έτσι δεν έχεις re-render σε κάθε πλήκτρο, και γράφεις πολύ λιγότερο κώδικα.
+
+```txt
+Controlled (useState):   κάθε πλήκτρο → setState → re-render της φόρμας
+Uncontrolled (RHF):      κάθε πλήκτρο → το DOM κρατά την τιμή → re-render
+                         μόνο όταν αλλάζει κάτι ορατό (π.χ. εμφανίζεται error)
+```
+
+## Zod: το schema είναι η μοναδική πηγή αλήθειας
+
+```bash
+npm install react-hook-form zod @hookform/resolvers
+```
+
+```tsx
+import { z } from "zod";
+
+export const signupSchema = z
+  .object({
+    name: z.string().trim().min(2, "Τουλάχιστον 2 χαρακτήρες"),
+    email: z.email("Μη έγκυρο email"),
+    age: z.coerce.number().int().min(18, "Πρέπει να είσαι 18+"),
+    password: z.string().min(8, "Τουλάχιστον 8 χαρακτήρες"),
+    confirmPassword: z.string(),
+    role: z.enum(["dev", "designer", "pm"]),
+    newsletter: z.boolean().default(false),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "Οι κωδικοί δεν ταιριάζουν",
+    path: ["confirmPassword"], // σε ποιο πεδίο εμφανίζεται το error
+  });
+
+// Ο τύπος παράγεται από το schema: ΔΕΝ γράφεις interface δεύτερη φορά
+export type SignupValues = z.infer<typeof signupSchema>;
+```
+
+Γιατί αυτό μετράει:
+
+- **Ένας ορισμός, δύο χρήσεις**: runtime validation **και** compile-time τύπος. Αν προσθέσεις πεδίο στο schema, ο τύπος ενημερώνεται μόνος του.
+- **Το ίδιο schema στον server**: το κάνεις import στο API (Express, Next.js Server Action) και τρέχεις `signupSchema.safeParse(body)`. Ο client validation είναι για UX, ο server validation για ασφάλεια.
+- Το `z.coerce.number()` μετατρέπει το `"25"` του input σε `25`. Τα HTML inputs δίνουν **πάντα string**.
+
+> Με `coerce` ή `transform`, ο τύπος **εισόδου** (`z.input<typeof schema>`) διαφέρει από τον τύπο **εξόδου** (`z.output` / `z.infer`). Στο `age` η είσοδος είναι `unknown` και η έξοδος `number`. Συνήθως το `zodResolver` το χειρίζεται, αλλά αν δεις περίεργο type error στο `useForm`, αυτός είναι ο λόγος.
+
+## React Hook Form + Zod
+
+```tsx
+import { useForm, type SubmitHandler } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+
+export function SignupForm() {
+  const {
+    register,
+    handleSubmit,
+    setError,
+    reset,
+    formState: { errors, isSubmitting },
+  } = useForm({
+    resolver: zodResolver(signupSchema),
+    defaultValues: { name: "", email: "", password: "", confirmPassword: "", role: "dev", newsletter: false },
+    mode: "onBlur", // validation όταν φεύγεις από το πεδίο (default: onSubmit)
+  });
+
+  const onSubmit: SubmitHandler<SignupValues> = async (values) => {
+    // Εδώ φτάνεις ΜΟΝΟ αν πέρασε το validation, και το values είναι typed + coerced
+    const res = await fetch("/api/signup", { method: "POST", body: JSON.stringify(values) });
+    if (res.status === 409) {
+      setError("email", { message: "Το email χρησιμοποιείται ήδη" });
+      return;
+    }
+    if (!res.ok) {
+      setError("root.server", { message: "Κάτι πήγε στραβά, δοκίμασε ξανά" });
+      return;
+    }
+    reset();
+  };
+
+  return (
+    <form onSubmit={handleSubmit(onSubmit)} noValidate>
+      <label htmlFor="email">Email</label>
+      <input
+        id="email"
+        type="email"
+        {...register("email")}
+        aria-invalid={errors.email ? "true" : "false"}
+        aria-describedby={errors.email ? "email-error" : undefined}
+      />
+      {errors.email && (
+        <p id="email-error" role="alert">{errors.email.message}</p>
+      )}
+
+      {/* ...τα υπόλοιπα πεδία με τον ίδιο τρόπο... */}
+
+      {errors.root?.server && <p role="alert">{errors.root.server.message}</p>}
+
+      <button type="submit" disabled={isSubmitting}>
+        {isSubmitting ? "Αποστολή..." : "Εγγραφή"}
+      </button>
+    </form>
+  );
+}
+```
+
+Τι κάνει το καθένα:
+
+- `register("email")` επιστρέφει `{ name, ref, onChange, onBlur }`, που τα κάνεις spread στο input. Το `"email"` είναι **typed**: τυπογραφικό λάθος στο όνομα = TypeScript error.
+- `handleSubmit(onSubmit)` κάνει `preventDefault`, τρέχει το validation και καλεί το `onSubmit` **μόνο αν όλα είναι έγκυρα**.
+- `formState.errors` περιέχει τα errors ανά πεδίο, με τα μηνύματα του Zod schema.
+- `setError` για errors που ξέρει **μόνο ο server** (email που υπάρχει ήδη). Το `root.*` είναι για errors που δεν ανήκουν σε συγκεκριμένο πεδίο.
+- `isSubmitting` είναι `true` όσο τρέχει το async `onSubmit`, για να απενεργοποιείς το κουμπί και να αποφεύγεις διπλό submit.
+
+**Accessibility:** κάθε input με `<label htmlFor>`, `aria-invalid` όταν έχει error, `aria-describedby` προς το μήνυμα, `role="alert"` ώστε ο screen reader να το ανακοινώσει. Το `noValidate` απενεργοποιεί τα native browser bubbles, ώστε να φαίνονται μόνο τα δικά σου μηνύματα.
+
+<PredictOutput
+  title="Πόσα re-renders;"
+  code={`// Φόρμα με React Hook Form, register("name"), mode: "onSubmit"
+// Ο χρήστης πληκτρολογεί "Γιάννης" (7 χαρακτήρες) στο πεδίο name.
+
+// Πόσες φορές ξανα-renderάρει το SignupForm component;`}
+  options={[
+    "0 — το input είναι uncontrolled, η τιμή ζει στο DOM",
+    "7 — μία για κάθε χαρακτήρα",
+    "14 — onChange και onBlur",
+    "1 — στο τέλος"
+  ]}
+  correctOptionIndex={0}
+  answer="0 re-renders"
+  explanation="Με register, τα inputs είναι uncontrolled: το RHF παρακολουθεί τις τιμές μέσω refs χωρίς setState. Το component ξανα-renderάρει μόνο όταν αλλάζει κάτι που διαβάζεις από το formState (π.χ. εμφανίζεται error). Με useState θα ήταν 7."
+/>
+
+## watch: όταν θέλεις την τιμή στο render
+
+```tsx
+const { register, control } = useForm<SignupValues>();
+
+// Re-render ΜΟΝΟ αυτού του component όταν αλλάζει το role
+const role = useWatch({ control, name: "role" });
+
+return (
+  <>
+    <select {...register("role")}>...</select>
+    {role === "dev" && <input {...register("githubUrl")} placeholder="GitHub URL" />}
+  </>
+);
+```
+
+Το `watch()` κάνει τη φόρμα controlled για το πεδίο που παρακολουθεί, δηλαδή re-render σε κάθε αλλαγή. Χρησιμοποίησέ το μόνο εκεί που χρειάζεσαι πραγματικά την τιμή στο UI (conditional πεδία, live preview). Το `useWatch` απομονώνει τα re-renders σε μικρότερο component.
+
+## Controller: για components που δεν είναι native inputs
+
+Date pickers, custom selects, sliders από UI libraries συνήθως δεν δέχονται `ref` και δουλεύουν με `value`/`onChange`. Τα συνδέεις με `Controller`:
+
+```tsx
+import { Controller } from "react-hook-form";
+
+<Controller
+  control={control}
+  name="startDate"
+  render={({ field, fieldState }) => (
+    <>
+      <DatePicker value={field.value} onChange={field.onChange} onBlur={field.onBlur} />
+      {fieldState.error && <p role="alert">{fieldState.error.message}</p>}
+    </>
+  )}
+/>
+```
+
+## useFieldArray: δυναμικές λίστες
+
+```tsx
+const schema = z.object({
+  links: z.array(z.object({ url: z.url("Μη έγκυρο URL") })).min(1, "Πρόσθεσε τουλάχιστον ένα"),
+});
+
+const { control, register } = useForm({ resolver: zodResolver(schema), defaultValues: { links: [{ url: "" }] } });
+const { fields, append, remove } = useFieldArray({ control, name: "links" });
+
+return (
+  <>
+    {fields.map((field, index) => (
+      // key = field.id (σταθερό id από το RHF), ΟΧΙ το index
+      <div key={field.id}>
+        <input {...register(`links.${index}.url`)} />
+        <button type="button" onClick={() => remove(index)}>Αφαίρεση</button>
+      </div>
+    ))}
+    <button type="button" onClick={() => append({ url: "" })}>+ Link</button>
+  </>
+);
+```
+
+Το `key={field.id}` είναι κρίσιμο: με `key={index}`, όταν αφαιρείς στοιχείο από τη μέση, το React «μεταφέρει» τις τιμές σε λάθος inputs (το είδες στο Rendering & Reconciliation).
+
+## Χωρίς βιβλιοθήκη: React 19 form actions
+
+Για απλές φόρμες (newsletter, search, contact) το React 19 δίνει native λύση:
+
+```tsx
+import { useActionState } from "react";
+
+type State = { error?: string; ok?: boolean };
+
+async function subscribe(_prev: State, formData: FormData): Promise<State> {
+  const parsed = z.email().safeParse(formData.get("email"));
+  if (!parsed.success) return { error: "Μη έγκυρο email" };
+  await api.subscribe(parsed.data);
+  return { ok: true };
+}
+
+function Newsletter() {
+  const [state, formAction, isPending] = useActionState(subscribe, {});
+  return (
+    <form action={formAction}>
+      <input name="email" type="email" />
+      <button disabled={isPending}>Εγγραφή</button>
+      {state.error && <p role="alert">{state.error}</p>}
+      {state.ok && <p>Ευχαριστούμε!</p>}
+    </form>
+  );
+}
+```
+
+Πότε τι:
+
+| Φόρμα | Επιλογή |
+|---|---|
+| 1-3 πεδία, validation στο submit | React 19 `action` + `useActionState` (+ Zod) |
+| Πολλά πεδία, validation ανά πεδίο, conditional πεδία, δυναμικές λίστες | React Hook Form + Zod |
+| Next.js Server Actions | `useActionState` για απλά, RHF για σύνθετα (το ίδιο schema και στο server action) |
+
+Άλλες βιβλιοθήκες που θα δεις: **TanStack Form** (headless, πλήρως typed), **Formik** (παλιότερο, controlled, πλέον λιγότερο ενεργό). Για schema: **Valibot** (μικρότερο bundle, ίδια ιδέα με Zod), **Yup** (παλιότερο).
+
+<Exercise
+  question="Ο server επιστρέφει 409 «email already exists». Πώς το δείχνεις κάτω από το πεδίο email;"
+  options={[
+    "setError('email', { message: '...' }) μέσα στο onSubmit — το error εμφανίζεται όπως τα client-side errors.",
+    "Προσθέτεις refine στο Zod schema που ελέγχει αν υπάρχει το email.",
+    "alert() με το μήνυμα."
+  ]}
+  correctOptionIndex={0}
+  explanation="Ορισμένα errors τα ξέρει μόνο ο server. Το setError τα βάζει στο ίδιο formState, οπότε εμφανίζονται με τον ίδιο (προσβάσιμο) τρόπο. Ένα async refine θα έκανε request σε κάθε validation, και ο server πρέπει να ελέγχει ούτως ή άλλως. Το alert είναι κακό UX και μη προσβάσιμο."
+/>
+
+<Exercise
+  question="Έχεις interface SignupValues και ξεχωριστό Zod schema. Κάποιος προσθέτει πεδίο phone στο schema αλλά όχι στο interface. Πώς το αποτρέπεις;"
+  options={[
+    "Σβήνεις το interface και γράφεις type SignupValues = z.infer<typeof signupSchema>: ο τύπος παράγεται από το schema.",
+    "Γράφεις test που συγκρίνει τα δύο.",
+    "Προσθέτεις σχόλιο «κράτα τα συγχρονισμένα»."
+  ]}
+  correctOptionIndex={0}
+  explanation="Single source of truth: το schema ορίζει και το runtime validation και τον τύπο. Δύο ορισμοί του ίδιου πράγματος αργά ή γρήγορα θα αποκλίνουν."
+/>
+
+<Exercise
+  question="Έχεις validation στη φόρμα με Zod. Χρειάζεται και validation στο API;"
+  options={[
+    "Ναι, πάντα. Ο client validation είναι UX, μπορεί να παρακαμφθεί (devtools, curl). Κάνεις import το ίδιο schema στον server και κάνεις safeParse.",
+    "Όχι, αφού τα δεδομένα έχουν ήδη ελεγχθεί.",
+    "Μόνο αν η φόρμα έχει password."
+  ]}
+  correctOptionIndex={0}
+  explanation="Οτιδήποτε έρχεται από τον client είναι untrusted. Το πλεονέκτημα του Zod είναι ότι γράφεις το schema μία φορά (π.χ. σε shared package) και το χρησιμοποιείς και στις δύο πλευρές."
+/>
+
+## Πώς απαντάς στη συνέντευξη
+
+«How do you build complex forms in React?»
+
+> For anything beyond a couple of fields I use React Hook Form with a Zod schema. The schema is the single source of truth: it defines the validation rules and the error messages, and I derive the TypeScript type with `z.infer`, so the type and the runtime checks can't drift apart. I plug it in with `zodResolver`; React Hook Form keeps inputs mostly uncontrolled through refs, so typing doesn't re-render the whole form, and `handleSubmit` only calls my submit handler with typed, validated values. Server-only errors, like a duplicate email, go through `setError`, so they render like any other field error. I make errors accessible with labels, `aria-invalid`, `aria-describedby` and `role="alert"`. For third-party inputs I use `Controller`, and for dynamic lists `useFieldArray` with the stable `field.id` as key. The same schema runs again on the server with `safeParse`, because client validation is only UX. For very simple forms in React 19, a form action with `useActionState` is often enough without a library.
+
+<Flashcards
+  title="Forms & validation — interview drills"
+  cards={[
+    {
+      question: "Controlled vs uncontrolled input;",
+      answer: "Controlled: η τιμή ζει σε React state (value + onChange), re-render σε κάθε πλήκτρο. Uncontrolled: η τιμή ζει στο DOM και τη διαβάζεις με ref. Το React Hook Form είναι κυρίως uncontrolled, γι' αυτό είναι γρήγορο."
+    },
+    {
+      question: "Τι κάνει το z.infer;",
+      answer: "Παράγει τον TypeScript τύπο από το Zod schema. Ένας ορισμός για runtime validation και compile-time τύπο, οπότε δεν αποκλίνουν ποτέ."
+    },
+    {
+      question: "Τι κάνει το handleSubmit;",
+      answer: "preventDefault, τρέχει όλο το validation (μέσω resolver), και καλεί τον handler σου μόνο αν είναι όλα έγκυρα, με typed και coerced values."
+    },
+    {
+      question: "Πώς δείχνεις server-side error σε πεδίο;",
+      answer: "setError('field', { message }) μέσα στο onSubmit, ή setError('root.server', ...) για γενικά errors. Εμφανίζονται μέσα από το ίδιο formState.errors."
+    },
+    {
+      question: "Πότε Controller;",
+      answer: "Για components που δεν είναι native inputs και δεν δέχονται ref (date pickers, custom selects, UI library components). Σου δίνει field.value / field.onChange / field.onBlur."
+    },
+    {
+      question: "Γιατί key={field.id} στο useFieldArray;",
+      answer: "Το index αλλάζει όταν αφαιρείς ή αναδιατάσσεις στοιχεία, και τότε το React κρατά λάθος DOM/state στη λάθος θέση. Το field.id είναι σταθερό ανά στοιχείο."
+    },
+    {
+      question: "Πότε δεν χρειάζεσαι React Hook Form;",
+      answer: "Σε απλές φόρμες με validation στο submit: ένα React 19 form action με useActionState (+ Zod safeParse) αρκεί, χωρίς εξάρτηση."
+    }
+  ]}
+/>
+
+<TrainingLab
+  title="Φόρμα εγγραφής developer profile"
+  scenario="Φτιάξε φόρμα εγγραφής με όνομα, email, ηλικία, password + επιβεβαίωση, ρόλο, προαιρετικό GitHub URL (μόνο για dev) και δυναμική λίστα από portfolio links."
+  outcomes={[
+    "Να γράφεις Zod schema που είναι η μοναδική πηγή τύπων και κανόνων.",
+    "Να συνδέεις RHF + zodResolver με προσβάσιμα errors.",
+    "Να χειρίζεσαι server errors, conditional πεδία και δυναμικές λίστες."
+  ]}
+  steps={[
+    "Zod schema με refine για confirmPassword και coerce για την ηλικία. Τύπος με z.infer.",
+    "useForm με zodResolver, defaultValues και mode onBlur.",
+    "Κάθε πεδίο με label, aria-invalid, aria-describedby και error με role='alert'.",
+    "Conditional πεδίο GitHub URL με useWatch στο role.",
+    "Portfolio links με useFieldArray (append/remove, key=field.id).",
+    "Mock API που επιστρέφει 409 για ένα συγκεκριμένο email, και setError στο πεδίο.",
+    "Κάνε import το ίδιο schema σε ένα mock server handler με safeParse."
+  ]}
+  checkpoints={[
+    "Δεν υπάρχει χειρόγραφο interface: ο τύπος βγαίνει από το schema.",
+    "Η πληκτρολόγηση δεν ξανα-renderάρει όλη τη φόρμα (έλεγξέ το με React DevTools).",
+    "Ο screen reader ανακοινώνει τα errors, και το submit κουμπί απενεργοποιείται όσο στέλνει."
+  ]}
+  mistakes={[
+    "Διπλός ορισμός τύπου (interface + schema) που αποκλίνει.",
+    "watch() για όλη τη φόρμα → re-render σε κάθε πλήκτρο.",
+    "key={index} σε δυναμικά πεδία.",
+    "Validation μόνο στον client."
+  ]}
+  mastery="Το μάθημα πέτυχε όταν χτίζεις σύνθετη, typed, προσβάσιμη φόρμα όπου το schema είναι η μοναδική πηγή αλήθειας και ξαναχρησιμοποιείται στον server."
+/>

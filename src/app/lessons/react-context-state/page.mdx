@@ -8,7 +8,7 @@
 - να φτιάχνεις typed Context με provider,
 - να εξηγείς γιατί το Context μπορεί να προκαλέσει περιττά re-renders,
 - να ξεχωρίζεις «server state» από «UI/client state»,
-- να ξέρεις πότε φεύγεις σε Zustand/Redux.
+- να ξέρεις πότε φεύγεις σε Zustand/Redux (το «πώς» είναι στο επόμενο μάθημα, State Libraries).
 
 ## Prop drilling — το πρόβλημα
 
@@ -88,7 +88,7 @@ Server state      → users, products, posts (ζουν σε database)
                     → React Query / SWR (caching, refetch, dedup)
 ```
 
-Συχνό λάθος: να βάζεις server data σε global store και να γράφεις μόνος σου caching, loading, refetch. Αυτό το λύνουν εργαλεία server-state (επόμενο μάθημα). Το Context/Redux είναι για **client** state.
+Συχνό λάθος: να βάζεις server data σε global store και να γράφεις μόνος σου caching, loading, refetch. Αυτό το λύνουν εργαλεία server-state (μάθημα Data Fetching & Server State). Το Context/Redux είναι για **client** state.
 
 ## Πότε external store (Zustand/Redux)
 
