@@ -157,7 +157,7 @@ const CreateTask = z.object({
 
 const result = CreateTask.safeParse(req.body);
 if (!result.success) {
-  return res.status(422).json({ error: result.error.flatten() });  // 422 = invalid data
+  return res.status(422).json({ error: z.flattenError(result.error) });  // 422 = invalid data
 }
 // από εδώ και κάτω, το result.data είναι εγγυημένα σωστό
 ```

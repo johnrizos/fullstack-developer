@@ -23,17 +23,17 @@ const CreateTaskSchema = z.object({
   dueDate: z.coerce.date().optional(),
 });
 
-app.post("/tasks", asyncHandler(async (req, res) => {
+app.post("/tasks", async (req, res) => {
   const result = CreateTaskSchema.safeParse(req.body);
   if (!result.success) {
-    return res.status(422).json({ errors: result.error.flatten() });
+    return res.status(422).json({ errors: z.flattenError(result.error).fieldErrors });
   }
   const task = await taskService.create(result.data);   // result.data είναι typed!
   res.status(201).json({ data: task });
-}));
+});
 ```
 
-Το `safeParse` δεν πετάει — επιστρέφει `{success, data | error}`, που ταιριάζει με το HTTP flow (422 σε αποτυχία). Και το `result.data` είναι **πλήρως typed**, οπότε το schema είναι ταυτόχρονα validation και TypeScript type (`z.infer<typeof CreateTaskSchema>`).
+Το `safeParse` δεν πετάει — επιστρέφει `{success, data | error}`, που ταιριάζει με το HTTP flow (422 σε αποτυχία). Και το `result.data` είναι **πλήρως typed**, οπότε το schema είναι ταυτόχρονα validation και TypeScript type (`z.infer<typeof CreateTaskSchema>`). Για να μη γράφεις το ίδιο σε κάθε route, το βάζεις σε ένα `validateBody(schema)` middleware (το είδες στο μάθημα Express με TypeScript).
 
 ## Γιατί validation στο backend — όχι μόνο frontend
 
@@ -75,7 +75,8 @@ app.use(cors({       // ποια origins επιτρέπονται — ΟΧΙ "*"
 
 app.use("/api", rateLimit({   // προστασία από brute-force/DoS
   windowMs: 15 * 60 * 1000,
-  max: 100,                   // 100 requests/15min ανά IP
+  limit: 100,                 // 100 requests/15min ανά IP (σε παλιές εκδόσεις: max)
+  standardHeaders: "draft-8", // RateLimit headers ώστε ο client να ξέρει πότε να ξαναδοκιμάσει
 }));
 ```
 

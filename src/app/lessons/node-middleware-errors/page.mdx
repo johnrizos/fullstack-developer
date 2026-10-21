@@ -7,7 +7,7 @@
 - να εξηγείς το middleware pipeline και τη σειρά εκτέλεσης,
 - να γράφεις custom middleware (logging, auth) που καλεί `next()`,
 - να ορίζεις centralized error handler (4 παράμετροι),
-- να χειρίζεσαι **async errors** σωστά (το #1 Express trap),
+- να χειρίζεσαι **async errors** σωστά (το #1 trap του Express 4, και τι άλλαξε στο Express 5),
 - να μη διαρρέεις stack traces στον client.
 
 ## Middleware: το pipeline
@@ -29,6 +29,8 @@ app.use("/api", (req, res, next) => {
   next();
 });
 ```
+
+Στο TypeScript, το `req.user` δεν υπάρχει στον τύπο `Request` μέχρι να το προσθέσεις με declaration merging (μάθημα Express με TypeScript).
 
 Δύο κανόνες-κλειδιά:
 - **Σειρά = σειρά δήλωσης**. Το middleware που δηλώνεις πρώτο τρέχει πρώτο.
@@ -56,24 +58,40 @@ app.use((req, res, next) => { console.log("B"); next(); });
 Το Express αναγνωρίζει τον error handler από την **υπογραφή με 4 παραμέτρους** `(err, req, res, next)`, και δηλώνεται **τελευταίος**:
 
 ```ts
+import type { ErrorRequestHandler } from "express";
+
 // Όλα τα routes πάνω από αυτό...
 
 // Error handler — ΤΕΛΕΥΤΑΙΟΣ, 4 παράμετροι
-app.use((error, _req, res, _next) => {
+const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
   console.error(error);                 // log εσωτερικά (με stack)
-  const status = error.statusCode ?? 500;
+  const status = error instanceof AppError ? error.statusCode : 500;
   res.status(status).json({
     error: status === 500 ? "Internal server error" : error.message,
     // ΠΟΤΕ stack traces στον client σε production!
   });
-});
+};
+app.use(errorHandler);
 ```
+
+Το `error` μπορεί να είναι οτιδήποτε (ακόμα και `throw "string"`), γι' αυτό κάνεις `instanceof` έλεγχο σε δική σου error class (`AppError` με `statusCode`) πριν εμπιστευτείς πεδία του.
 
 Όταν ένας handler καλεί `next(error)`, το Express παρακάμπτει όλα τα κανονικά middleware και πάει κατευθείαν εδώ. Έτσι έχεις **ένα** σημείο για logging, status mapping, και ασφαλή error responses — αντί για try/catch με διαφορετικό format σε κάθε route.
 
-## Το async error trap — το #1 Express gotcha
+## Το async error trap — Express 4 vs Express 5
 
-Στο Express 4, ένα exception μέσα σε **async** handler **χωρίς** try/catch **ΔΕΝ** φτάνει στον error handler — το request κρεμάει σιωπηλά:
+Το **Express 5** (η default έκδοση από το 2025) το έλυσε: αν ένας async handler κάνει throw ή το promise του γίνει reject, το Express καλεί μόνο του το `next(error)`.
+
+```ts
+// ✓ Express 5: το error φτάνει στον error handler χωρίς try/catch
+app.get("/tasks/:id", async (req, res) => {
+  const task = await taskService.get(req.params.id);
+  if (!task) throw new NotFoundError("Task");   // → errorHandler → 404
+  res.json({ data: task });
+});
+```
+
+Θα δουλέψεις όμως σίγουρα και σε **Express 4** codebases, όπου ισχύει το #1 Express gotcha: ένα exception μέσα σε **async** handler **χωρίς** try/catch **ΔΕΝ** φτάνει στον error handler — το request κρεμάει σιωπηλά:
 
 ```ts
 // ❌ Express 4: αν το service πετάξει, το request ΚΡΕΜΑΕΙ
@@ -93,11 +111,15 @@ app.get("/tasks", async (req, res, next) => {
 });
 ```
 
-Λύσεις: try/catch + `next(error)` παντού· ένας async wrapper που το κάνει αυτόματα· το package `express-async-errors`· ή το **Express 5** που χειρίζεται async errors αυτόματα. Το να αναφέρεις αυτό το trap δείχνει πραγματική εμπειρία.
+Λύσεις στο Express 4: try/catch + `next(error)` παντού· ένας async wrapper που το κάνει αυτόματα· το package `express-async-errors`· ή αναβάθμιση σε **Express 5**. Το να αναφέρεις αυτό το trap (και ότι το Express 5 το έλυσε) δείχνει πραγματική εμπειρία.
+
+Προσοχή: ακόμα και στο Express 5, ένα error μέσα σε **callback** (π.χ. `setTimeout`, παλιό callback API) δεν είναι μέρος του promise του handler, οπότε δεν πιάνεται. Μετέτρεψε τα callbacks σε promises.
 
 ```ts
-// Async wrapper — αποφεύγεις το try/catch σε κάθε route
-const asyncHandler = (fn) => (req, res, next) =>
+// Express 4: async wrapper — αποφεύγεις το try/catch σε κάθε route
+import type { RequestHandler } from "express";
+
+const asyncHandler = (fn: RequestHandler): RequestHandler => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
 app.get("/tasks", asyncHandler(async (req, res) => {
@@ -116,7 +138,7 @@ app.use((_req, res) => res.status(404).json({ error: "Not found" }));
 <Exercise
   question="Async handler σου πετάει error αλλά το request απλώς κρεμάει στο Express 4. Γιατί;"
   options={[
-    "Στο Express 4, rejections από async handlers δεν φτάνουν αυτόματα στον error handler — χρειάζεσαι try/catch + next(error), async wrapper, express-async-errors, ή Express 5.",
+    "Στο Express 4, rejections από async handlers δεν φτάνουν αυτόματα στον error handler — χρειάζεσαι try/catch + next(error), async wrapper, express-async-errors, ή αναβάθμιση σε Express 5 που το κάνει αυτόματα.",
     "Ο error handler πρέπει να δηλωθεί πρώτος.",
     "Τα async handlers δεν υποστηρίζονται καθόλου."
   ]}
@@ -139,7 +161,7 @@ app.use((_req, res) => res.status(404).json({ error: "Not found" }));
 
 «How does error handling work in Express, and what's the common pitfall?»
 
-> Middleware runs in declaration order, and any handler can forward an error with `next(error)`. Express routes that to a centralized error handler, which it recognizes purely by its four-parameter signature `(err, req, res, next)` and which I declare last — so I have one place to log, map status codes, and return safe responses without leaking stack traces. The pitfall is async: in Express 4, a rejection from an async handler without try/catch never reaches the error handler and the request just hangs. I fix it with try/catch and `next(error)`, an async wrapper that catches and forwards automatically, the `express-async-errors` package, or Express 5, which handles it natively.
+> Middleware runs in declaration order, and any handler can forward an error with `next(error)`. Express routes that to a centralized error handler, which it recognizes purely by its four-parameter signature `(err, req, res, next)` and which I declare last — so I have one place to log, map status codes, and return safe responses without leaking stack traces. The classic pitfall is async: in Express 4, a rejection from an async handler without try/catch never reaches the error handler and the request just hangs. There I use try/catch with `next(error)`, an async wrapper, or `express-async-errors`. Express 5, which is now the default, forwards rejected promises to the error handler natively, so in new code I just throw typed errors like `NotFoundError` — though errors thrown inside plain callbacks still aren't caught, so I promisify those.
 
 <Flashcards
   title="Middleware & errors — interview drills"
@@ -154,7 +176,7 @@ app.use((_req, res) => res.status(404).json({ error: "Not found" }));
     },
     {
       question: "Το #1 Express async trap;",
-      answer: "Express 4: rejection από async handler χωρίς try/catch ΔΕΝ φτάνει στον error handler — το request κρεμάει. Λύση: try/catch+next(error), async wrapper, express-async-errors, ή Express 5."
+      answer: "Express 4: rejection από async handler χωρίς try/catch ΔΕΝ φτάνει στον error handler — το request κρεμάει. Λύση: try/catch+next(error), async wrapper, express-async-errors, ή αναβάθμιση σε Express 5 (η default έκδοση), που προωθεί τα rejected promises αυτόματα."
     },
     {
       question: "Τι ΔΕΝ επιστρέφεις στον client σε error;",
@@ -178,8 +200,9 @@ app.use((_req, res) => res.status(404).json({ error: "Not found" }));
   steps={[
     "Πρόσθεσε logging middleware και auth guard στο /api.",
     "Φτιάξε centralized error handler (4 params) με status mapping.",
-    "Πέτα error από async service ΧΩΡΙΣ try/catch και δες το request να κρεμάει.",
+    "Σε Express 4 (npm install express@4): πέτα error από async service ΧΩΡΙΣ try/catch και δες το request να κρεμάει.",
     "Διόρθωσέ το με async wrapper ή try/catch + next(error).",
+    "Τρέξε τον ίδιο κώδικα σε Express 5 και επιβεβαίωσε ότι το error φτάνει στον error handler χωρίς wrapper.",
     "Πρόσθεσε 404 handler και επιβεβαίωσε ότι δεν διαρρέει stack trace."
   ]}
   checkpoints={[
@@ -193,5 +216,5 @@ app.use((_req, res) => res.status(404).json({ error: "Not found" }));
     "Async handler χωρίς try/catch/wrapper σε Express 4.",
     "Διαρροή stack traces στον client σε production."
   ]}
-  mastery="Το μάθημα πέτυχε όταν μπορείς να εξηγήσεις γιατί ένα async handler κρεμάει και να το διορθώσεις με wrapper, χωρίς try/catch σε κάθε route."
+  mastery="Το μάθημα πέτυχε όταν μπορείς να εξηγήσεις γιατί ένα async handler κρεμάει και να το διορθώσεις με wrapper, χωρίς try/catch σε κάθε route — και να εξηγήσεις τι άλλαξε στο Express 5."
 />

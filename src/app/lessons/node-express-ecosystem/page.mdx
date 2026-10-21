@@ -1,0 +1,434 @@
+# Middleware Ecosystem: Logging, Cookies, Uploads, Sessions & OAuth
+
+Το Express είναι σκόπιμα μικρό: σχεδόν ό,τι χρειάζεται ένα πραγματικό API έρχεται από middleware packages. Στο μάθημα Validation & Security είδες τα `helmet`, `cors` και `express-rate-limit`. Εδώ βλέπεις τα υπόλοιπα που θα βρεις σε σχεδόν κάθε production Express app: request logging, compression, cookies, file uploads, server sessions με Redis και «Login with GitHub/Google» με Passport. Στα interviews: «πώς κάνεις upload αρχείων με ασφάλεια;», «πού αποθηκεύεις τα sessions;», «πώς δουλεύει το OAuth login;».
+
+## Τι πρέπει να μπορείς στο τέλος
+
+- να στήνεις structured request logging με `pino-http` και request IDs,
+- να ξέρεις πότε βάζεις `compression` στο Express και πότε στον reverse proxy,
+- να διαβάζεις και να γράφεις (signed) cookies με σωστά flags,
+- να δέχεσαι file uploads με `multer` με όρια, έλεγχο τύπου και σωστό storage,
+- να στήνεις `express-session` με Redis store και typed session data,
+- να υλοποιείς OAuth login με Passport,
+- να γνωρίζεις τη σωστή σειρά των middleware στο `app.ts`.
+
+## Η σειρά στο app.ts
+
+Πριν τα επιμέρους, η εικόνα του συνόλου. Η σειρά μετράει: κάθε request περνά από πάνω προς τα κάτω.
+
+```ts
+const app = express();
+app.set("trust proxy", 1);           // πίσω από load balancer: σωστό req.ip και secure cookies
+
+app.use(pinoHttp());                 // 1. logging πρώτο: καταγράφει ΚΑΘΕ request, και τα rejected
+app.use(helmet());                   // 2. security headers
+app.use(cors(corsOptions));          // 3. CORS (απαντά και στα preflight OPTIONS)
+app.use(compression());              // 4. compression των responses
+app.use("/api", rateLimit(opts));    // 5. rate limit πριν από ακριβή δουλειά
+app.use(express.json({ limit: "100kb" })); // 6. body parsing, ΜΕ όριο μεγέθους
+app.use(cookieParser(config.COOKIE_SECRET));
+app.use(session(sessionOptions));    // 7. session (χρειάζεται cookies)
+app.use(passport.session());         // 8. auth από το session
+
+app.use("/api/tasks", tasksRouter);  // 9. routes
+app.use(notFoundHandler);            // 10. 404
+app.use(errorHandler);               // 11. error handler ΤΕΛΕΥΤΑΙΟΣ
+```
+
+Το `limit` στο `express.json()` αξίζει προσοχή: το default είναι 100kb. Αν κάποιος το ανεβάσει σε `"50mb"` «για να περάσει ένα upload», όποιος στείλει μεγάλα JSON bodies μπορεί να γεμίσει τη μνήμη του server. Τα αρχεία δεν ανεβαίνουν ως JSON, πάνε από `multer` (παρακάτω).
+
+## Request logging: pino-http
+
+Στο μάθημα Production είδες το `pino` για structured logs. Το `pino-http` είναι το middleware του: γράφει **ένα JSON log ανά request** (method, url, status, χρόνος) και δίνει στο `req.log` έναν logger που κουβαλά το request ID.
+
+```bash
+npm install pino pino-http
+npm install -D pino-pretty   # ευανάγνωστα logs στο development
+```
+
+```ts
+import { pinoHttp } from "pino-http";
+import { randomUUID } from "node:crypto";
+
+app.use(
+  pinoHttp({
+    // Request ID: ξαναχρησιμοποίησε αυτό που έστειλε ο load balancer/άλλο service, αλλιώς φτιάξε νέο
+    genReqId: (req, res) => {
+      const existing = req.headers["x-request-id"];
+      const id = typeof existing === "string" ? existing : randomUUID();
+      res.setHeader("x-request-id", id);
+      return id;
+    },
+    // Ποτέ tokens και cookies στα logs
+    redact: ["req.headers.authorization", "req.headers.cookie"],
+  }),
+);
+
+app.get("/dashboard", async (req, res) => {
+  req.log.info({ userId: req.user?.id }, "loading dashboard"); // αυτόματα με το reqId
+  // ...
+});
+```
+
+```json
+{"level":30,"reqId":"7f3a…","req":{"method":"GET","url":"/dashboard"},"res":{"statusCode":200},"responseTime":42,"msg":"request completed"}
+```
+
+Το **request ID** είναι αυτό που κάνει τα logs χρήσιμα: όταν ένας χρήστης αναφέρει error, βρίσκεις όλα τα logs εκείνου του request (και των services που κάλεσε, αν περνάς το `x-request-id` παρακάτω). Το **`morgan`** είναι η παλιότερη, απλούστερη εναλλακτική: γράφει μία γραμμή κειμένου ανά request (`GET /tasks 200 12ms`). Είναι ΟΚ για development, αλλά σε production θες JSON.
+
+## Compression
+
+```ts
+import compression from "compression";
+app.use(compression()); // gzip/brotli ανάλογα με το Accept-Encoding του client
+```
+
+Ένα JSON response 200kb γίνεται ~30kb. Αλλά: αν το app είναι πίσω από **nginx, CDN ή load balancer που ήδη κάνει compression**, άφησέ το εκεί. Είναι πιο αποδοτικό και δεν «τρώει» CPU από το single-threaded Node process. Το `compression()` στο Express είναι για όταν το Node σερβίρει απευθείας.
+
+## Cookies: cookie-parser
+
+```ts
+import cookieParser from "cookie-parser";
+
+app.use(cookieParser(config.COOKIE_SECRET)); // το secret ενεργοποιεί τα signed cookies
+
+app.get("/preferences", (req, res) => {
+  const theme: string | undefined = req.cookies.theme;   // απλό cookie
+  const cartId: unknown = req.signedCookies.cartId;      // signed: false αν το πείραξε κάποιος
+
+  res.cookie("theme", "dark", {
+    httpOnly: false,       // το JS του frontend χρειάζεται να το διαβάσει
+    sameSite: "lax",
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+  });
+  res.json({ theme, cartId });
+});
+```
+
+| Flag | Τι κάνει | Πότε |
+|---|---|---|
+| `httpOnly` | Το JavaScript δεν το διαβάζει (`document.cookie`) | Πάντα για auth/session cookies (προστασία από XSS) |
+| `secure` | Στέλνεται μόνο σε HTTPS | Πάντα σε production |
+| `sameSite` | `lax`: όχι σε cross-site POST, `strict`: ποτέ cross-site, `none`: πάντα (θέλει `secure`) | `lax` default, προστατεύει από CSRF |
+| `signed` | Υπογραφή με το secret: εντοπίζεται αν το πείραξαν | Όταν η τιμή δεν πρέπει να αλλάζει από τον client |
+
+Το **signed** cookie **δεν είναι κρυπτογραφημένο**: ο χρήστης βλέπει την τιμή, απλώς δεν μπορεί να την αλλάξει χωρίς να το καταλάβεις. Μην βάζεις ευαίσθητα δεδομένα σε cookie. Βάλε ένα ID και κράτα τα δεδομένα στον server (αυτό είναι το session).
+
+## File uploads: multer
+
+Τα αρχεία ανεβαίνουν ως `multipart/form-data`, που το `express.json()` δεν διαβάζει. Το **multer** το κάνει parse και σου δίνει το αρχείο στο `req.file`.
+
+```bash
+npm install multer
+npm install -D @types/multer
+```
+
+```ts
+import multer from "multer";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+
+const ALLOWED = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: "uploads/",
+    // ΠΟΤΕ το όνομα του χρήστη: "../../etc/passwd", συγκρούσεις, ειδικοί χαρακτήρες
+    filename: (_req, file, cb) => cb(null, `${randomUUID()}${path.extname(file.originalname).toLowerCase()}`),
+  }),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 }, // 5MB, ένα αρχείο
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED.has(file.mimetype)) cb(null, true);
+    else cb(new AppError(415, "Only JPEG, PNG or WebP images"));
+  },
+});
+
+// "avatar" = το name του <input type="file" name="avatar">
+app.post("/me/avatar", requireAuth, upload.single("avatar"), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "No file" });
+  await users.setAvatar(req.user!.id, req.file.filename);
+  res.status(201).json({ data: { filename: req.file.filename, size: req.file.size } });
+});
+```
+
+Τα errors του multer (π.χ. πολύ μεγάλο αρχείο) τα μετατρέπεις σε σωστό status στον error handler:
+
+```ts
+if (err instanceof multer.MulterError) {
+  const status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400; // 413 Payload Too Large
+  return res.status(status).json({ error: err.message });
+}
+```
+
+Ασφάλεια στα uploads, συχνή ερώτηση:
+
+- **Όριο μεγέθους πάντα**. Αλλιώς ένα αρχείο 10GB γεμίζει δίσκο ή μνήμη.
+- Το `mimetype` το **δηλώνει ο client**, άρα μπορεί να είναι ψέμα. Για αυστηρό έλεγχο, διάβασε τα πρώτα bytes του αρχείου (magic numbers, π.χ. με το package `file-type`), ή επεξεργάσου την εικόνα (`sharp`), οπότε ένα αρχείο που δεν είναι εικόνα αποτυγχάνει.
+- **Δικό σου όνομα αρχείου** (UUID), ποτέ το `originalname` ως path.
+- Μη σερβίρεις τα uploads από τον ίδιο φάκελο με τον κώδικα, και ποτέ ως εκτελέσιμα.
+
+### Πού πάνε τα αρχεία στην παραγωγή
+
+Το `diskStorage` δουλεύει σε έναν server. Με **πολλά instances** ή containers, ο τοπικός δίσκος δεν είναι κοινός (και χάνεται σε κάθε deploy). Σε production τα αρχεία πάνε σε **object storage** (S3, Cloudflare R2, Google Cloud Storage), με δύο τρόπους:
+
+```txt
+1. Μέσω του API:  client → Express (multer memoryStorage) → S3
+                  Απλό, αλλά κάθε byte περνά από το Node process.
+
+2. Presigned URL: client → POST /uploads (Express: auth + έλεγχος τύπου/μεγέθους)
+                  ← Express επιστρέφει presigned URL (ισχύει π.χ. 5 λεπτά)
+                  client → PUT κατευθείαν στο S3
+                  client → POST /me/avatar { key }  (το API καταγράφει το αρχείο)
+```
+
+Ο δεύτερος τρόπος είναι η standard λύση για μεγάλα αρχεία: το Node δεν σηκώνει το φορτίο του upload, και το API ελέγχει ποιος ανεβάζει τι.
+
+## Server sessions: express-session + Redis
+
+Στο μάθημα Authentication είδες το trade-off JWT vs sessions. Με sessions, ο browser κρατά μόνο ένα **session ID σε httpOnly cookie** και τα δεδομένα μένουν στον server.
+
+```bash
+npm install express-session connect-redis redis
+npm install -D @types/express-session
+```
+
+```ts
+import session from "express-session";
+import { RedisStore } from "connect-redis";
+import { createClient } from "redis";
+
+// Typed session data: declaration merging, όπως με το req.user
+declare module "express-session" {
+  interface SessionData {
+    userId: string;
+  }
+}
+
+const redisClient = createClient({ url: config.REDIS_URL });
+await redisClient.connect();
+
+app.set("trust proxy", 1); // αλλιώς, πίσω από proxy, το secure cookie δεν στέλνεται ποτέ
+app.use(
+  session({
+    store: new RedisStore({ client: redisClient, prefix: "sess:" }),
+    secret: config.SESSION_SECRET,
+    name: "sid",                 // όχι το default "connect.sid", που προδίδει την τεχνολογία
+    resave: false,               // μη γράφεις στο store αν δεν άλλαξε τίποτα
+    saveUninitialized: false,    // μη δημιουργείς session για επισκέπτες χωρίς login
+    cookie: {
+      httpOnly: true,
+      secure: config.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    },
+  }),
+);
+```
+
+```ts
+app.post("/login", async (req, res, next) => {
+  const user = await authService.verifyCredentials(req.body.email, req.body.password);
+  if (!user) return res.status(401).json({ error: "Invalid credentials" });
+
+  // Νέο session ID μετά το login: προστασία από session fixation
+  req.session.regenerate((err) => {
+    if (err) return next(err);
+    req.session.userId = user.id; // typed χάρη στο SessionData
+    res.json({ ok: true });
+  });
+});
+
+app.post("/logout", (req, res, next) => {
+  req.session.destroy((err) => {   // σβήνει το session από το Redis: άμεσο logout
+    if (err) return next(err);
+    res.clearCookie("sid").status(204).end();
+  });
+});
+```
+
+Γιατί Redis και όχι το default `MemoryStore`: το MemoryStore **χάνει όλα τα sessions σε κάθε restart**, έχει memory leaks (το λέει και η τεκμηρίωση του express-session) και δεν μοιράζεται ανάμεσα σε instances. Το Redis είναι γρήγορο, κοινό για όλα τα instances και σβήνει μόνο του τα expired sessions (TTL).
+
+Το μεγάλο πλεονέκτημα έναντι του JWT: **άμεση ανάκληση**. Ένα `destroy` (ή η διαγραφή όλων των sessions ενός χρήστη στο Redis) τον αποσυνδέει αμέσως, από όλες τις συσκευές.
+
+## OAuth login με Passport
+
+Το «Login with GitHub/Google» βασίζεται στο **OAuth 2.0 authorization code flow**:
+
+```txt
+1. Χρήστης → GET /auth/github
+2. Express  → redirect στο github.com/login/oauth/authorize?client_id=…&redirect_uri=…&state=…
+3. Ο χρήστης κάνει login ΣΤΟ GITHUB και εγκρίνει την πρόσβαση
+4. GitHub   → redirect στο /auth/github/callback?code=XYZ&state=…
+5. Express  → ανταλλάσσει server-to-server το code (+ client secret) με access token
+6. Express  → φέρνει το profile, βρίσκει ή δημιουργεί τον χρήστη, ξεκινά session
+```
+
+Ο κωδικός του χρήστη **δεν περνά ποτέ από τον server σου**, και το client secret δεν φεύγει ποτέ από τον server. Το **Passport** υλοποιεί αυτό το flow, με ένα «strategy» ανά provider (πάνω από 500 διαθέσιμα).
+
+```bash
+npm install passport passport-github2
+npm install -D @types/passport @types/passport-github2
+```
+
+```ts
+import passport from "passport";
+import { Strategy as GitHubStrategy, type Profile } from "passport-github2";
+
+passport.use(
+  new GitHubStrategy(
+    {
+      clientID: config.GITHUB_CLIENT_ID,
+      clientSecret: config.GITHUB_CLIENT_SECRET,
+      callbackURL: "https://api.example.com/auth/github/callback",
+      scope: ["user:email"],
+    },
+    // Βήμα 6: το Passport έχει ήδη κάνει τα βήματα 2-5
+    async (_accessToken: string, _refreshToken: string, profile: Profile, done: (err: unknown, user?: AuthUser) => void) => {
+      try {
+        const user = await users.upsertFromOAuth({
+          provider: "github",
+          providerId: profile.id,              // σταθερό ID, ΟΧΙ το email (μπορεί να αλλάξει)
+          email: profile.emails?.[0]?.value,
+          name: profile.displayName || profile.username || "GitHub user",
+        });
+        done(null, user);
+      } catch (err) {
+        done(err);
+      }
+    },
+  ),
+);
+
+// Τι αποθηκεύεται στο session (μόνο το id) και πώς ξαναφορτώνεται ο χρήστης
+passport.serializeUser((user, done) => done(null, user.id));
+passport.deserializeUser(async (id: string, done) => {
+  try {
+    done(null, (await users.findById(id)) ?? false);
+  } catch (err) {
+    done(err);
+  }
+});
+
+app.use(passport.session()); // ΜΕΤΑ το express-session
+
+app.get("/auth/github", passport.authenticate("github"));
+app.get(
+  "/auth/github/callback",
+  passport.authenticate("github", { failureRedirect: "/login?error=github" }),
+  (_req, res) => res.redirect("/dashboard"),
+);
+
+app.get("/me", (req, res) => {
+  if (!req.isAuthenticated()) return res.status(401).end();
+  res.json({ user: req.user });
+});
+```
+
+> Θυμήσου από το μάθημα Express με TypeScript: με Passport, επεκτείνεις το `Express.User` (`interface User extends AuthUser {}`) και όχι το `Request`.
+
+Εναλλακτικές που θα συναντήσεις: για νέα projects, πολλές ομάδες προτιμούν μια έτοιμη auth βιβλιοθήκη ή υπηρεσία (**Better Auth**, **Auth.js**, **Clerk**, **Auth0**) αντί να στήσουν τα πάντα με Passport. Η αρχή όμως είναι ίδια, και το flow πάνω είναι αυτό που ρωτάνε στα interviews.
+
+<Exercise
+  question="Ένα endpoint δέχεται avatar με multer.diskStorage χωρίς limits και κρατά το file.originalname ως όνομα αρχείου. Ποια είναι τα δύο σοβαρότερα προβλήματα;"
+  options={[
+    "Χωρίς όριο μεγέθους, ένα τεράστιο upload γεμίζει τον δίσκο (DoS). Και το originalname επιτρέπει path traversal ('../../') και συγκρούσεις ονομάτων. Λύση: limits.fileSize και δικό σου όνομα (UUID).",
+    "Το multer δεν υποστηρίζει εικόνες, και το diskStorage είναι αργό.",
+    "Κανένα, εφόσον υπάρχει helmet()."
+  ]}
+  correctOptionIndex={0}
+  explanation="Ό,τι έρχεται από τον client είναι untrusted, και το όνομα αρχείου επίσης. Όριο μεγέθους, δικό σου όνομα, έλεγχος τύπου (ιδανικά από τα bytes, όχι από το mimetype που δηλώνει ο client), και σε production object storage αντί για τοπικό δίσκο."
+/>
+
+<Exercise
+  question="Μετά από κάθε deploy όλοι οι χρήστες αποσυνδέονται, και με 3 instances πίσω από load balancer το login «χάνεται» τυχαία. Τι φταίει;"
+  options={[
+    "Τα sessions είναι στο default MemoryStore: χάνονται στο restart και κάθε instance έχει τα δικά του. Λύση: κοινό store όπως το Redis (connect-redis).",
+    "Το cookie δεν έχει httpOnly.",
+    "Λείπει το compression()."
+  ]}
+  correctOptionIndex={0}
+  explanation="Με MemoryStore, το session ζει στη μνήμη ενός process. Restart = απώλεια, και ένα request που πάει σε άλλο instance δεν βρίσκει το session. Ένα κοινό store κάνει τα instances stateless, και οποιοδήποτε μπορεί να εξυπηρετήσει οποιοδήποτε request."
+/>
+
+<Exercise
+  question="Στο OAuth callback, ποιο πεδίο χρησιμοποιείς για να βρεις τον υπάρχοντα χρήστη στη βάση σου;"
+  options={[
+    "Το συνδυασμό provider + providerId (π.χ. github + profile.id): είναι σταθερό και μοναδικό. Το email μπορεί να αλλάξει ή να λείπει.",
+    "Το email, αφού είναι μοναδικό.",
+    "Το displayName."
+  ]}
+  correctOptionIndex={0}
+  explanation="Ο χρήστης μπορεί να αλλάξει το email του στο GitHub, ή να το έχει κρυφό. Το id του provider δεν αλλάζει. Η σύνδεση λογαριασμών με βάση το email (account linking) θέλει προσοχή: πρέπει το email να είναι επαληθευμένο από τον provider, αλλιώς κάποιος μπορεί να «πάρει» λογαριασμό άλλου."
+/>
+
+## Πώς απαντάς στη συνέντευξη
+
+«Walk me through the middleware stack of a production Express API.»
+
+> Order matters, so I go top to bottom: `trust proxy` when behind a load balancer, then `pino-http` first so every request — even rejected ones — gets a structured JSON log with a request ID that I propagate to downstream services and that has auth headers redacted. Then helmet, CORS with an allow-list, compression unless the proxy already does it, rate limiting before expensive work, and `express.json` with a size limit. For browser clients I use cookie-parser and `express-session` with a Redis store, never the default MemoryStore, because sessions must survive restarts and be shared across instances; cookies are httpOnly, secure and SameSite=lax, and I regenerate the session ID on login. Social login goes through Passport's OAuth strategies, matching users by provider ID rather than email. File uploads use multer with a size limit, a type check and server-generated file names, and in production large files go straight to S3 through presigned URLs. Routes come next, then a 404 handler, and the error handler is last.
+
+<Flashcards
+  title="Express middleware ecosystem — interview drills"
+  cards={[
+    {
+      question: "pino-http vs morgan;",
+      answer: "Το pino-http γράφει structured JSON logs ανά request με request ID και δίνει req.log για logs από τον handler. Το morgan γράφει μία γραμμή κειμένου, και είναι ΟΚ μόνο για development."
+    },
+    {
+      question: "Γιατί request ID;",
+      answer: "Συνδέει όλα τα logs ενός request (και των services που κάλεσε, αν περνάς το x-request-id) ώστε να βρεις τι έγινε όταν ένας χρήστης αναφέρει error."
+    },
+    {
+      question: "Signed cookie = encrypted;",
+      answer: "Όχι. Το signed cookie εντοπίζει αλλοιώσεις αλλά η τιμή φαίνεται. Ευαίσθητα δεδομένα μένουν στον server, και στο cookie μπαίνει μόνο ένα ID."
+    },
+    {
+      question: "Ασφαλές upload με multer;",
+      answer: "limits.fileSize, fileFilter για τύπο (ιδανικά έλεγχος magic bytes), δικό σου όνομα (UUID), σωστό status για MulterError (413). Σε production: object storage και presigned URLs για μεγάλα αρχεία."
+    },
+    {
+      question: "Γιατί όχι MemoryStore για sessions;",
+      answer: "Χάνεται σε κάθε restart, έχει memory leaks και δεν μοιράζεται ανάμεσα σε instances. Χρησιμοποίησε Redis (connect-redis), που είναι κοινό και σβήνει τα expired με TTL."
+    },
+    {
+      question: "Γιατί req.session.regenerate() στο login;",
+      answer: "Για προστασία από session fixation: αν ο attacker έχει «φυτέψει» ένα session ID πριν το login, δεν θα ισχύει μετά. Νέο ID μετά από κάθε αλλαγή επιπέδου πρόσβασης."
+    },
+    {
+      question: "Τα βήματα του OAuth authorization code flow;",
+      answer: "Redirect στον provider → ο χρήστης κάνει login εκεί → callback με code → ο server ανταλλάσσει το code + client secret με token (server-to-server) → φέρνει profile → find-or-create χρήστη με provider + providerId → session."
+    }
+  ]}
+/>
+
+<TrainingLab
+  title="Production middleware stack"
+  scenario="Πρόσθεσε στο typed tasks API: request logging, cookies, avatar upload, sessions σε Redis και «Login with GitHub»."
+  outcomes={[
+    "Να συνθέτεις middleware stack με σωστή σειρά.",
+    "Να δέχεσαι uploads χωρίς τα κλασικά security κενά.",
+    "Να υλοποιείς sessions και OAuth login που κλιμακώνονται σε πολλά instances."
+  ]}
+  steps={[
+    "pino-http με request ID (ξαναχρησιμοποίησε το x-request-id αν υπάρχει) και redact για authorization/cookie.",
+    "Γράψε την πλήρη σειρά των middleware στο app.ts και αιτιολόγησε κάθε θέση σε ένα σχόλιο.",
+    "POST /me/avatar με multer: 5MB όριο, μόνο εικόνες, UUID όνομα, 413 για μεγάλα αρχεία.",
+    "Redis με docker run redis, express-session με connect-redis και typed SessionData.",
+    "Login με regenerate, logout με destroy. Έλεγξε με redis-cli ότι το session σβήνεται.",
+    "GitHub OAuth app (Settings → Developer settings) και Passport strategy με find-or-create με βάση το providerId.",
+    "Σήκωσε δύο instances σε διαφορετικά ports και δείξε ότι το session ισχύει και στα δύο."
+  ]}
+  checkpoints={[
+    "Κάθε log line έχει reqId, και κανένα δεν περιέχει token ή cookie.",
+    "Ένα αρχείο 10MB επιστρέφει 413, και ένα .exe μετονομασμένο σε .png απορρίπτεται.",
+    "Μετά από restart του Node οι χρήστες παραμένουν logged in."
+  ]}
+  mistakes={[
+    "express.json({ limit: '50mb' }) αντί για multer.",
+    "Το originalname ως όνομα αρχείου.",
+    "MemoryStore σε production.",
+    "Secure cookie πίσω από proxy χωρίς trust proxy → το cookie δεν στέλνεται ποτέ.",
+    "Αντιστοίχιση OAuth χρηστών με βάση το email."
+  ]}
+  mastery="Το μάθημα πέτυχε όταν στήνεις από μνήμης ένα production middleware stack και αιτιολογείς τη σειρά και τις ρυθμίσεις ασφαλείας κάθε στρώματος."
+/>

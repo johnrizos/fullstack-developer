@@ -1,0 +1,359 @@
+# API Docs & Background Jobs: OpenAPI, BullMQ & Email
+
+Δύο πράγματα που δεν φαίνονται σε ένα demo αλλά υπάρχουν σε κάθε σοβαρό backend. Το πρώτο είναι **τεκμηρίωση του API** που δεν ξεσυγχρονίζεται από τον κώδικα, ώστε το frontend (ή άλλες ομάδες) να ξέρουν τι να στείλουν και τι θα πάρουν. Το δεύτερο είναι **δουλειά έξω από το request**: emails, exports, επεξεργασία εικόνων, αναφορές κάθε πρωί. Στα interviews: «πώς τεκμηριώνεις ένα API;», «γιατί όχι email μέσα στο request;», «τι γίνεται αν ένα job αποτύχει;», «πώς αποφεύγεις διπλά emails;».
+
+## Τι πρέπει να μπορείς στο τέλος
+
+- να εξηγείς τι είναι το OpenAPI και τι κερδίζεις από αυτό,
+- να παράγεις OpenAPI spec από τα ίδια Zod schemas που κάνουν validation,
+- να σερβίρεις διαδραστικά docs με Swagger UI και να παράγεις typed client για το frontend,
+- να στήνεις BullMQ queue και ξεχωριστό worker process,
+- να ρυθμίζεις retries με backoff και να ξεχωρίζεις προσωρινά από μόνιμα errors,
+- να γράφεις idempotent jobs,
+- να στέλνεις emails με nodemailer μέσα από worker,
+- να προγραμματίζεις επαναλαμβανόμενα jobs.
+
+## OpenAPI: το contract του API
+
+Το **OpenAPI** (παλιό όνομα: Swagger) είναι ένα standard JSON/YAML format που περιγράφει ένα REST API: endpoints, παραμέτρους, request/response bodies, status codes, authentication. Από ένα spec παίρνεις:
+
+- **Διαδραστικά docs** (Swagger UI, Scalar, Redoc) όπου δοκιμάζεις requests από τον browser.
+- **Typed clients** για το frontend, παραγόμενους αυτόματα (`openapi-typescript`, `orval`, `hey-api`).
+- **Contract testing** και mock servers.
+
+Το πρόβλημα με ένα χειρόγραφο `openapi.yaml` είναι ότι ξεσυγχρονίζεται: κάποιος προσθέτει πεδίο στο endpoint και ξεχνά το YAML. Η λύση είναι να **παράγεις το spec από τα schemas που ήδη κάνουν validation**.
+
+### Από Zod σε OpenAPI
+
+```bash
+npm install @asteasolutions/zod-to-openapi swagger-ui-express
+npm install -D @types/swagger-ui-express
+```
+
+```ts
+// docs/openapi.ts
+import { OpenAPIRegistry, OpenApiGeneratorV31, extendZodWithOpenApi } from "@asteasolutions/zod-to-openapi";
+import { z } from "zod";
+
+extendZodWithOpenApi(z); // προσθέτει τη μέθοδο .openapi() στα Zod schemas
+
+export const registry = new OpenAPIRegistry();
+
+const bearerAuth = registry.registerComponent("securitySchemes", "bearerAuth", {
+  type: "http",
+  scheme: "bearer",
+  bearerFormat: "JWT",
+});
+
+// ΤΑ ΙΔΙΑ schemas που χρησιμοποιεί το validateBody()
+export const CreateTaskSchema = z
+  .object({
+    title: z.string().trim().min(2).max(200).openapi({ example: "Γράψε τα tests" }),
+    priority: z.enum(["low", "medium", "high"]).default("medium"),
+  })
+  .openapi("CreateTask"); // όνομα στο components/schemas
+
+export const TaskSchema = CreateTaskSchema.extend({
+  id: z.uuid(),
+  createdAt: z.iso.datetime(),
+}).openapi("Task");
+
+registry.registerPath({
+  method: "post",
+  path: "/tasks",
+  tags: ["Tasks"],
+  summary: "Δημιουργία task",
+  security: [{ [bearerAuth.name]: [] }],
+  request: { body: { content: { "application/json": { schema: CreateTaskSchema } } } },
+  responses: {
+    201: { description: "Created", content: { "application/json": { schema: z.object({ data: TaskSchema }) } } },
+    401: { description: "Unauthorized" },
+    422: { description: "Validation error" },
+  },
+});
+```
+
+```ts
+// app.ts
+import swaggerUi from "swagger-ui-express";
+
+const document = new OpenApiGeneratorV31(registry.definitions).generateDocument({
+  openapi: "3.1.0",
+  info: { title: "Tasks API", version: "1.0.0" },
+  servers: [{ url: "/api" }],
+});
+
+app.get("/openapi.json", (_req, res) => {
+  res.json(document); // για εργαλεία και code generators
+});
+app.use("/docs", swaggerUi.serve, swaggerUi.setup(document)); // διαδραστικά docs
+```
+
+Τώρα το `min(2)` του `title` υπάρχει **σε ένα σημείο**: κάνει validation στο runtime, δίνει τον TypeScript τύπο με `z.infer`, και εμφανίζεται ως `minLength: 2` στο spec. Αν αλλάξει το schema, αλλάζουν όλα μαζί.
+
+### Typed client στο frontend
+
+```bash
+npx openapi-typescript http://localhost:3000/openapi.json -o src/api/schema.d.ts
+```
+
+```ts
+import createClient from "openapi-fetch";
+import type { paths } from "./api/schema";
+
+const api = createClient<paths>({ baseUrl: "/api" });
+const { data, error } = await api.POST("/tasks", { body: { title: "Ship it" } });
+// typed body, typed response, λάθος path = TypeScript error
+```
+
+Με αυτό ολοκληρώνεται η αλυσίδα: **Zod schema → validation + τύποι στο backend → OpenAPI → typed client στο frontend**. Αν κάποιος αλλάξει το API με τρόπο που σπάει τον client, το βλέπει ως TypeScript error στο frontend, και όχι ως bug στην παραγωγή.
+
+> Μην εκθέτεις το `/docs` δημόσια σε production αν το API είναι εσωτερικό: είναι ένας χάρτης όλων των endpoints σου. Βάλ' το πίσω από auth ή ενεργοποίησέ το μόνο σε staging.
+
+## Background jobs: γιατί
+
+```ts
+// ❌ Όλα μέσα στο request
+app.post("/signup", async (req, res) => {
+  const user = await users.create(req.body);
+  await mailer.sendWelcome(user);        // SMTP: 1-3 δευτερόλεπτα, μερικές φορές timeout
+  await analytics.track("signup", user); // εξωτερικό API, μπορεί να είναι down
+  res.status(201).json({ data: user });
+});
+```
+
+Τρία προβλήματα: ο χρήστης περιμένει δευτερόλεπτα για κάτι που δεν τον αφορά, ένα πρόβλημα του SMTP κάνει **όλη την εγγραφή** να αποτύχει (ενώ ο χρήστης έχει ήδη δημιουργηθεί), και αν το process κάνει restart στη μέση, το email χάνεται χωρίς ίχνος.
+
+Με queue, το request κάνει μόνο το απαραίτητο και αφήνει «εντολή» για τα υπόλοιπα:
+
+```txt
+POST /signup → αποθήκευση χρήστη → queue.add("welcome", { userId }) → 201 (σε ms)
+                                          │
+                                       Redis (το job επιβιώνει από restarts)
+                                          │
+                     Worker process → στέλνει email → αν αποτύχει: retry με backoff
+```
+
+## BullMQ: queue και worker
+
+Το **BullMQ** είναι η πιο διαδεδομένη job queue στο Node, και χρησιμοποιεί Redis.
+
+```bash
+npm install bullmq
+```
+
+```ts
+// jobs/email.queue.ts: το χρησιμοποιεί το API για να βάλει jobs
+import { Queue } from "bullmq";
+
+type WelcomeEmailJob = { userId: string; email: string; name: string };
+
+const connection = { url: config.REDIS_URL };
+
+export const emailQueue = new Queue<WelcomeEmailJob>("emails", {
+  connection,
+  defaultJobOptions: {
+    attempts: 5,                                    // έως 5 προσπάθειες
+    backoff: { type: "exponential", delay: 2_000 }, // 2s, 4s, 8s, 16s...
+    removeOnComplete: 1000,                         // κράτα τα τελευταία 1000 (όχι για πάντα στο Redis)
+    removeOnFail: 5000,
+  },
+});
+
+export async function enqueueWelcome(user: { id: string; email: string; name: string }) {
+  // jobId: αν το ίδιο job μπει δύο φορές (π.χ. retry του request), το BullMQ το αγνοεί
+  await emailQueue.add("welcome", { userId: user.id, email: user.email, name: user.name }, { jobId: `welcome-${user.id}` });
+}
+```
+
+```ts
+// worker.ts: ΞΕΧΩΡΙΣΤΟ process (npm run worker), όχι μέσα στον API server
+import { Worker, UnrecoverableError } from "bullmq";
+
+export const worker = new Worker<WelcomeEmailJob>(
+  "emails",
+  async (job) => {
+    if (!job.data.email.includes("@")) {
+      throw new UnrecoverableError("Invalid email"); // μόνιμο error: χωρίς retries
+    }
+    await sendWelcomeEmail(job.data); // throw εδώ → retry με backoff
+    return { sent: true };
+  },
+  { connection, concurrency: 5 }, // έως 5 jobs ταυτόχρονα σε αυτό το process
+);
+
+worker.on("failed", (job, err) => {
+  logger.error({ jobId: job?.id, attempts: job?.attemptsMade, err: err.message }, "email job failed");
+});
+
+// Graceful shutdown: τελείωσε τα τρέχοντα jobs πριν το exit
+process.on("SIGTERM", async () => {
+  await worker.close();
+  process.exit(0);
+});
+```
+
+Γιατί **ξεχωριστό process**: ένα βαρύ job (export 100.000 γραμμών, επεξεργασία εικόνας) δεν πρέπει να μπλοκάρει το event loop που εξυπηρετεί τα HTTP requests. Επίσης κάνεις scale ανεξάρτητα: 2 API instances αλλά 6 workers στις ώρες αιχμής.
+
+### Προσωρινά vs μόνιμα errors
+
+| Error | Παράδειγμα | Τι κάνεις |
+|---|---|---|
+| Προσωρινό | SMTP timeout, 503 από εξωτερικό API, rate limit | `throw` → retry με exponential backoff |
+| Μόνιμο | Άκυρο email, ο χρήστης διαγράφηκε, 400 από το API | `UnrecoverableError` → καμία νέα προσπάθεια |
+| Αποτυχία μετά από όλα τα retries | Το API του provider είναι down για ώρες | Μένει στα failed jobs: alert, επανεκτέλεση με το χέρι |
+
+Τα retries χωρίς backoff (ξανά αμέσως, 5 φορές) απλώς σφυροκοπούν ένα service που ήδη δυσκολεύεται.
+
+## Idempotency: το job θα τρέξει δύο φορές
+
+Οι job queues εγγυώνται **at-least-once** εκτέλεση, όχι exactly-once. Αν ο worker στείλει το email αλλά κάνει crash πριν το BullMQ σημειώσει το job ως ολοκληρωμένο, το job θα ξανατρέξει. Γράφεις τα jobs ώστε **η δεύτερη εκτέλεση να μη βλάπτει**:
+
+```ts
+async (job) => {
+  const key = `welcome:${job.data.userId}`;
+  if (await emailLog.alreadySent(key)) return { skipped: true }; // έγινε ήδη
+  await transporter.sendMail({ /* ... */ });
+  await emailLog.markSent(key);
+  return { sent: true };
+};
+```
+
+Το ίδιο ισχύει για πληρωμές (idempotency key στον provider), δημιουργία εγγραφών (unique constraint), counters (θέτεις τιμή αντί για «+1»).
+
+<Exercise
+  question="Ένας worker χρεώνει την κάρτα του πελάτη μέσω API και μετά σημειώνει την παραγγελία ως πληρωμένη. Μετά από ένα crash, κάποιοι πελάτες χρεώθηκαν δύο φορές. Γιατί, και πώς το διορθώνεις;"
+  options={[
+    "At-least-once: το job ξανάτρεξε μετά το crash, ανάμεσα στη χρέωση και την ολοκλήρωση. Στέλνεις idempotency key (π.χ. το orderId) στον payment provider, ώστε η δεύτερη χρέωση να αναγνωρίζεται ως ίδια, και ελέγχεις την κατάσταση της παραγγελίας πριν χρεώσεις.",
+    "Το BullMQ έχει bug. Χρησιμοποίησε άλλη queue.",
+    "Βάλε attempts: 1, ώστε να μην ξανατρέχει ποτέ."
+  ]}
+  correctOptionIndex={0}
+  explanation="Καμία queue δεν εγγυάται exactly-once όταν υπάρχουν εξωτερικά side effects. Η λύση είναι να είναι το job idempotent. Το attempts: 1 απλώς ανταλλάσσει τις διπλές χρεώσεις με χαμένες πληρωμές σε κάθε προσωρινό error."
+/>
+
+## Email με nodemailer
+
+```bash
+npm install nodemailer
+npm install -D @types/nodemailer
+```
+
+```ts
+import nodemailer from "nodemailer";
+
+// Ένας transporter ανά process (κρατά connection pool προς τον SMTP server)
+const transporter = nodemailer.createTransport({
+  host: config.SMTP_HOST,
+  port: 587,
+  auth: { user: config.SMTP_USER, pass: config.SMTP_PASS },
+});
+
+export async function sendWelcomeEmail(data: WelcomeEmailJob) {
+  await transporter.sendMail({
+    from: '"Tasks" <no-reply@example.com>',
+    to: data.email,
+    subject: "Καλώς ήρθες!",
+    text: `Γεια σου ${data.name}, ο λογαριασμός σου είναι έτοιμος.`,
+    // html: render(<WelcomeEmail name={data.name} />)  ← με React Email ή MJML
+  });
+}
+```
+
+Σε production δεν στέλνεις από δικό σου mail server (τα emails πάνε στο spam). Χρησιμοποιείς υπηρεσία (Amazon SES, Postmark, Resend, SendGrid) είτε μέσω SMTP με nodemailer, είτε μέσω του SDK της. Στο development, το **Mailpit** (ή το Ethereal του nodemailer) «πιάνει» τα emails ώστε να τα βλέπεις χωρίς να στέλνεται τίποτα σε πραγματικούς χρήστες.
+
+## Επαναλαμβανόμενα jobs
+
+```ts
+const reports = new Queue("reports", { connection });
+
+// Κάθε μέρα 08:00 ώρα Ελλάδας. Το upsert δεν δημιουργεί διπλότυπο σε κάθε deploy
+await reports.upsertJobScheduler(
+  "daily-digest",
+  { pattern: "0 8 * * *", tz: "Europe/Athens" },
+  { name: "digest", data: {} },
+);
+```
+
+Γιατί όχι `node-cron` ή `setInterval` μέσα στον API server; Με **4 instances**, το cron τρέχει **4 φορές**: τέσσερα digest emails σε κάθε χρήστη. Ο scheduler του BullMQ ζει στο Redis, οπότε το job δημιουργείται μία φορά, όσα instances κι αν υπάρχουν. Το `node-cron` είναι ΟΚ μόνο όταν ξέρεις ότι τρέχει ακριβώς ένα process.
+
+## Παρακολούθηση
+
+Ένα job που αποτυγχάνει σιωπηλά είναι χειρότερο από ένα request που αποτυγχάνει δυνατά: κανείς δεν το βλέπει. Στοιχειωδώς:
+
+- Dashboard για τις queues (**Bull Board**, που κάνει mount ως Express route πίσω από admin auth) με waiting/active/failed jobs και retry με ένα κλικ.
+- Alert όταν τα failed jobs ή το μέγεθος της ουράς ξεπερνούν ένα όριο. Μια ουρά που μεγαλώνει συνεχώς σημαίνει ότι οι workers δεν προλαβαίνουν.
+- Logs με το `jobId` σε κάθε γραμμή, όπως το request ID στα HTTP logs.
+
+## Πώς απαντάς στη συνέντευξη
+
+«A user signs up and should get a welcome email. How do you build it?»
+
+> The signup request only does what the user is waiting for: validate, create the user, enqueue a job and return 201 in milliseconds. Sending the email happens in a BullMQ worker, a separate process, so a slow or failing SMTP provider can't fail the signup, and the job survives restarts because it lives in Redis. I configure retries with exponential backoff for transient errors, and throw an `UnrecoverableError` for permanent ones like an invalid address so we don't retry pointlessly. Queues are at-least-once, so the job is idempotent: a deduplicating `jobId` when enqueuing, and a check that the email wasn't already sent. In production I send through a provider like SES or Postmark, and use Mailpit locally. Recurring work like a daily digest uses BullMQ's job scheduler rather than cron inside the API, which would run once per instance. Failed jobs are visible in Bull Board and alerted on. For documentation, the same Zod schemas that validate requests generate the OpenAPI spec, served with Swagger UI, and the frontend generates a typed client from it, so the contract can't drift.
+
+<Flashcards
+  title="API docs & background jobs — interview drills"
+  cards={[
+    {
+      question: "Τι κερδίζεις από ένα OpenAPI spec;",
+      answer: "Διαδραστικά docs (Swagger UI/Scalar), typed clients για το frontend (openapi-typescript, orval), mock servers και contract tests, από μία περιγραφή του API."
+    },
+    {
+      question: "Πώς αποφεύγεις να ξεσυγχρονιστούν τα docs από τον κώδικα;",
+      answer: "Παράγεις το spec από τα ίδια schemas που κάνουν validation (π.χ. zod-to-openapi), όχι χειρόγραφο YAML. Ένας ορισμός για validation, τύπους και τεκμηρίωση."
+    },
+    {
+      question: "Γιατί email σε background job;",
+      answer: "Ο χρήστης δεν περιμένει το SMTP, ένα πρόβλημα του provider δεν αποτυγχάνει την εγγραφή, και το job επιβιώνει από restarts με retries."
+    },
+    {
+      question: "Γιατί ο worker είναι ξεχωριστό process;",
+      answer: "Τα βαριά jobs δεν μπλοκάρουν το event loop που εξυπηρετεί HTTP, και κάνεις scale workers και API ανεξάρτητα."
+    },
+    {
+      question: "Προσωρινό vs μόνιμο error σε job;",
+      answer: "Προσωρινό (timeout, 503): throw → retry με exponential backoff. Μόνιμο (άκυρα δεδομένα, 400): UnrecoverableError → καμία νέα προσπάθεια."
+    },
+    {
+      question: "Γιατί τα jobs πρέπει να είναι idempotent;",
+      answer: "Οι queues εγγυώνται at-least-once: μετά από crash το job ξανατρέχει. Dedupe με jobId, έλεγχος αν έγινε ήδη, idempotency keys σε εξωτερικά APIs."
+    },
+    {
+      question: "Γιατί όχι node-cron μέσα στον API server;",
+      answer: "Τρέχει σε κάθε instance, άρα με 4 instances το job τρέχει 4 φορές. Ο job scheduler του BullMQ ζει στο Redis και δημιουργεί το job μία φορά."
+    }
+  ]}
+/>
+
+<TrainingLab
+  title="Documented API με welcome emails και daily digest"
+  scenario="Πρόσθεσε στο tasks API: OpenAPI docs από τα Zod schemas, typed client για το frontend, welcome email μέσω BullMQ worker και ένα πρωινό digest κάθε μέρα."
+  outcomes={[
+    "Να παράγεις τεκμηρίωση που δεν ξεσυγχρονίζεται από τον κώδικα.",
+    "Να μεταφέρεις αργή ή αναξιόπιστη δουλειά σε αξιόπιστα background jobs.",
+    "Να γράφεις jobs που αντέχουν retries και διπλές εκτελέσεις."
+  ]}
+  steps={[
+    "extendZodWithOpenApi και registry. Καταχώρισε τα paths των tasks με τα υπάρχοντα schemas.",
+    "/openapi.json και /docs με Swagger UI (πίσω από auth σε production). Δοκίμασε ένα POST από το UI.",
+    "openapi-typescript + openapi-fetch σε ένα μικρό frontend. Άλλαξε ένα πεδίο στο backend και δες το TypeScript error στο frontend.",
+    "emailQueue και worker.ts ως ξεχωριστό script (npm run worker). Mailpit σε Docker για τα emails.",
+    "Retries με exponential backoff, UnrecoverableError για άκυρο email, jobId για dedup.",
+    "Σκότωσε τον worker στη μέση ενός job και επιβεβαίωσε ότι το email δεν στέλνεται δύο φορές.",
+    "upsertJobScheduler για daily digest. Σήκωσε 3 instances και επιβεβαίωσε ότι το digest δημιουργείται μία φορά."
+  ]}
+  checkpoints={[
+    "Μια αλλαγή στο Zod schema φαίνεται αμέσως στα docs και στον typed client.",
+    "Το POST /signup επιστρέφει σε λίγα ms ακόμα κι όταν ο SMTP server είναι κάτω.",
+    "Ένα job που αποτυγχάνει μόνιμα δεν κάνει retries, ενώ ένα προσωρινό κάνει retry με αυξανόμενη καθυστέρηση."
+  ]}
+  mistakes={[
+    "Χειρόγραφο openapi.yaml που ξεσυγχρονίζεται.",
+    "Email/εξωτερικά APIs μέσα στο request.",
+    "Worker μέσα στο ίδιο process με τον API server για βαριά jobs.",
+    "Retries χωρίς backoff, ή retries σε μόνιμα errors.",
+    "Jobs που δεν είναι idempotent.",
+    "node-cron σε app με πολλά instances."
+  ]}
+  mastery="Το μάθημα πέτυχε όταν το API σου έχει docs και typed client που προκύπτουν από τον κώδικα, και η δουλειά εκτός request είναι αξιόπιστη, idempotent και ορατή."
+/>

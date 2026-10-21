@@ -1,0 +1,376 @@
+# Express + Database: Prisma, Drizzle & Mongoose
+
+Στο μάθημα Layered Architecture είδες ότι η πρόσβαση στη βάση ζει στο **repository**. Εδώ γεμίζεις αυτό το στρώμα: ποια βιβλιοθήκη διαλέγεις, πώς στήνεις τη σύνδεση σωστά (μία φορά, με pool), πώς γράφεις typed repositories, πώς κάνεις transactions μέσα από ένα service και πώς μετατρέπεις τα errors της βάσης σε σωστά HTTP status codes. Για το Prisma σε βάθος υπάρχει ξεχωριστό track. Εδώ η εστίαση είναι στη **σύνδεση με το Express**. Στα interviews: «Prisma ή Drizzle;», «πού ανοίγεις τη σύνδεση;», «πώς χειρίζεσαι duplicate email;», «πότε τρέχουν τα migrations;».
+
+## Τι πρέπει να μπορείς στο τέλος
+
+- να συγκρίνεις Prisma, Drizzle, Kysely, TypeORM, Mongoose και raw `pg`,
+- να στήνεις ένα connection pool ανά process και να το κλείνεις στο shutdown,
+- να γράφεις typed repository με Drizzle και να ξέρεις το αντίστοιχο στο Prisma,
+- να κάνεις transactions χωρίς το κλασικό bug του «λάθος client»,
+- να μετατρέπεις unique violations σε `409 Conflict`,
+- να δουλεύεις με Mongoose και TypeScript,
+- να τρέχεις migrations σωστά σε deploy με πολλά instances.
+
+## Οι επιλογές
+
+| | Τι είναι | Τύποι από | Δυνατό σημείο | Προσοχή |
+|---|---|---|---|---|
+| **Prisma** | ORM με δικό του schema (`schema.prisma`) | Code generation (`prisma generate`) | Εξαιρετική DX, migrations, relations | Δική του γλώσσα schema, λιγότερος έλεγχος στο SQL |
+| **Drizzle** | «SQL σε TypeScript»: ORM + query builder | Το schema είναι TS κώδικας | Κοντά στο SQL, ελαφρύ, χωρίς codegen | Πρέπει να ξέρεις SQL |
+| **Kysely** | Type-safe query builder | Τύποι που γράφεις ή παράγεις από τη βάση | Πλήρης έλεγχος, πολύ typed | Όχι ORM: χωρίς relations και migrations «με το κλειδί στο χέρι» |
+| **TypeORM** | Κλασικό ORM με decorators | Entity classes | Οικείο σε Java/C# devs, συνηθισμένο με NestJS | Πιο αδύναμο type safety στα queries |
+| **Mongoose** | ODM για MongoDB | Inference από το Schema | Validation, middleware, populate | Μόνο MongoDB |
+| **pg** (raw) | Ο driver της PostgreSQL | Κανένας (εσύ τους γράφεις) | Μηδέν αφαίρεση | Όλα χειροκίνητα, εύκολα λάθη τύπων |
+
+Στην αγορά: **Prisma** και **Drizzle** μοιράζονται τα περισσότερα νέα TypeScript projects. Το **Mongoose** είναι το standard όταν η βάση είναι MongoDB. Το **TypeORM** το βρίσκεις κυρίως σε NestJS και παλαιότερα codebases.
+
+## Η σύνδεση: ένα pool, μία φορά
+
+```ts
+// db/client.ts — δημιουργείται ΜΙΑ φορά, όταν φορτώνει το module
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
+import * as schema from "./schema.js";
+
+export const pool = new Pool({ connectionString: config.DATABASE_URL, max: 10 });
+export const db = drizzle({ client: pool, schema });
+export type Db = typeof db;
+```
+
+<PredictOutput
+  title="Σύνδεση ανά request"
+  code={`app.get("/tasks", async (req, res) => {
+  const pool = new Pool({ connectionString: config.DATABASE_URL });
+  const db = drizzle({ client: pool });
+  res.json({ data: await db.select().from(tasks) });
+});
+
+// Το API δέχεται 200 requests/sec. Τι συμβαίνει σε λίγα λεπτά;`}
+  options={[
+    "Η βάση φτάνει το max_connections και αρχίζει να απορρίπτει συνδέσεις. Κάθε request ανοίγει νέο pool που δεν κλείνει ποτέ.",
+    "Τίποτα, το pg κάνει reuse αυτόματα.",
+    "Γίνεται πιο γρήγορο, γιατί κάθε request έχει δική του σύνδεση.",
+    "TypeScript error"
+  ]}
+  correctOptionIndex={0}
+  answer="Connection exhaustion"
+  explanation="Η δημιουργία σύνδεσης είναι ακριβή (TCP, TLS, auth), και κάθε νέο Pool κρατά ανοιχτές συνδέσεις. Η PostgreSQL έχει όριο (συχνά 100). Ένα pool ανά process, δημιουργημένο στο startup, που κάνει reuse τις συνδέσεις, είναι ο σωστός τρόπος."
+/>
+
+Το μέγεθος του pool πολλαπλασιάζεται με τα instances: 10 connections × 8 instances = 80 συνδέσεις στη βάση. Σε serverless ή σε πολλά replicas βάζεις ενδιάμεσα external pooler (PgBouncer, ή τον pooler του provider σου), όπως είδες στο μάθημα ORMs, N+1 & Data Access.
+
+Στο graceful shutdown (μάθημα Performance, Scaling & Production) κλείνεις και το pool:
+
+```ts
+process.on("SIGTERM", () => {
+  server.close(async () => {
+    await pool.end(); // περιμένει τα queries που τρέχουν, μετά κλείνει
+    process.exit(0);
+  });
+});
+
+// Readiness: είναι η βάση διαθέσιμη;
+app.get("/ready", async (_req, res) => {
+  await pool.query("SELECT 1");
+  res.json({ status: "ready" });
+});
+```
+
+## Drizzle: schema σε TypeScript
+
+```bash
+npm install drizzle-orm pg
+npm install -D drizzle-kit @types/pg
+```
+
+```ts
+// db/schema.ts
+import { pgTable, uuid, text, timestamp, pgEnum, integer, index } from "drizzle-orm/pg-core";
+
+export const priority = pgEnum("priority", ["low", "medium", "high"]);
+
+export const users = pgTable("users", {
+  id: uuid().primaryKey().defaultRandom(),
+  email: text().notNull().unique(),
+  taskCount: integer("task_count").notNull().default(0),
+});
+
+export const tasks = pgTable(
+  "tasks",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    title: text().notNull(),
+    priority: priority().notNull().default("medium"),
+    ownerId: uuid("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("tasks_owner_idx").on(t.ownerId)], // index στο foreign key που φιλτράρεις
+);
+
+// Οι τύποι βγαίνουν από τον ορισμό του πίνακα
+export type Task = typeof tasks.$inferSelect;    // αυτό που διαβάζεις
+export type NewTask = typeof tasks.$inferInsert; // αυτό που γράφεις (τα defaults είναι optional)
+```
+
+### Typed repository
+
+```ts
+// repositories/tasks.repo.ts
+import { and, desc, eq } from "drizzle-orm";
+
+export function makeTaskRepo(db: Db) {
+  return {
+    listByOwner(ownerId: string, page: number): Promise<Task[]> {
+      return db
+        .select()
+        .from(tasks)
+        .where(eq(tasks.ownerId, ownerId))
+        .orderBy(desc(tasks.createdAt))
+        .limit(20)
+        .offset((page - 1) * 20);
+    },
+
+    async findById(id: string, ownerId: string) {
+      // ownerId ΚΑΙ στο query: ένας χρήστης δεν βλέπει tasks άλλου (authorization στο data layer)
+      const [task] = await db.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.ownerId, ownerId)));
+      return task ?? null;
+    },
+
+    async insert(task: NewTask): Promise<Task> {
+      const [created] = await db.insert(tasks).values(task).returning();
+      return created!;
+    },
+  };
+}
+
+export const taskRepo = makeTaskRepo(db); // production
+// στα tests: makeTaskRepo(testDb) με βάση σε container
+```
+
+Το `eq`, `and`, `desc` παράγουν **parameterized SQL**: δεν υπάρχει SQL injection. Και ο τύπος επιστροφής είναι `Task[]` χωρίς να τον γράψεις: λάθος όνομα στήλης = TypeScript error.
+
+Το `findById(id, ownerId)` αξίζει προσοχή. Ένα από τα πιο συχνά security bugs σε APIs είναι το **IDOR** (Insecure Direct Object Reference): το `GET /tasks/:id` επιστρέφει το task **οποιουδήποτε**, αν ξέρεις το id. Το φιλτράρισμα με τον owner μέσα στο query το αποκλείει.
+
+### Το ίδιο με Prisma
+
+```prisma
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+model Task {
+  id        String   @id @default(uuid())
+  title     String
+  ownerId   String
+  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([ownerId])
+}
+```
+
+```ts
+// db/prisma.ts (Prisma 7: ο client συνδέεται μέσω driver adapter)
+import { PrismaClient } from "../generated/prisma/client.js";
+import { PrismaPg } from "@prisma/adapter-pg";
+
+export const prisma = new PrismaClient({
+  adapter: new PrismaPg({ connectionString: config.DATABASE_URL }),
+});
+
+// Repository
+const list = (ownerId: string, page: number) =>
+  prisma.task.findMany({ where: { ownerId }, orderBy: { createdAt: "desc" }, take: 20, skip: (page - 1) * 20 });
+```
+
+Η δομή μένει ίδια: ένας client ανά process, ένα repository που τον δέχεται, service που δεν ξέρει ποια βιβλιοθήκη υπάρχει από κάτω. Αυτό είναι το όφελος του layering: αλλάζεις ORM αγγίζοντας μόνο τα repositories.
+
+## Transactions από το service
+
+Όταν δύο εγγραφές πρέπει να γίνουν **μαζί ή καθόλου** (δημιουργία task + αύξηση counter, παραγγελία + μείωση αποθέματος), χρειάζεσαι transaction:
+
+```ts
+export async function createTaskWithCounter(input: NewTask) {
+  return db.transaction(async (tx) => {
+    const [task] = await tx.insert(tasks).values(input).returning();
+    await tx
+      .update(users)
+      .set({ taskCount: sql`${users.taskCount} + 1` }) // atomic increment στη βάση, όχι read-modify-write
+      .where(eq(users.id, input.ownerId));
+    return task!;
+  }); // throw μέσα στο callback → ROLLBACK, αλλιώς COMMIT
+}
+```
+
+<Exercise
+  question="Μέσα σε db.transaction(async (tx) => { ... }) καλείς taskRepo.insert(task), όπου το taskRepo φτιάχτηκε με makeTaskRepo(db). Μετά το insert πετάς error. Τι συμβαίνει στο task;"
+  options={[
+    "Μένει στη βάση: το repo χρησιμοποίησε το db (άλλη σύνδεση του pool), όχι το tx, οπότε το insert δεν ήταν μέρος του transaction.",
+    "Γίνεται rollback, αφού είναι μέσα στο callback του transaction.",
+    "Το Drizzle πετάει error επειδή χρησιμοποίησες db μέσα σε transaction."
+  ]}
+  correctOptionIndex={0}
+  explanation="Το transaction ζει σε ΜΙΑ σύνδεση, αυτή του tx. Ό,τι τρέχει μέσω db παίρνει άλλη σύνδεση από το pool και κάνει commit αμέσως. Γι' αυτό το repository δέχεται τον client ως παράμετρο: makeTaskRepo(tx) μέσα στο transaction. Το ίδιο bug υπάρχει σε Prisma (prisma αντί για tx μέσα στο $transaction)."
+/>
+
+## Errors της βάσης → HTTP status
+
+Δύο χρήστες κάνουν εγγραφή με το ίδιο email ταυτόχρονα. Ο έλεγχος «υπάρχει ήδη;» πριν το insert **δεν αρκεί**: και οι δύο βλέπουν «όχι», και οι δύο κάνουν insert. Η μόνη αξιόπιστη προστασία είναι το **unique constraint** στη βάση, και μετά μετατρέπεις το error της σε `409`:
+
+```ts
+import { DrizzleQueryError } from "drizzle-orm/errors";
+import { DatabaseError } from "pg";
+
+function isUniqueViolation(err: unknown): boolean {
+  // Το Drizzle τυλίγει το error του driver. Το πραγματικό error της PostgreSQL είναι στο cause
+  const cause = err instanceof DrizzleQueryError ? err.cause : err;
+  return cause instanceof DatabaseError && cause.code === "23505"; // unique_violation
+}
+
+export async function createUser(email: string) {
+  try {
+    const [user] = await db.insert(users).values({ email }).returning();
+    return user!;
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new AppError(409, "Email already registered", "EMAIL_TAKEN");
+    throw err; // οτιδήποτε άλλο → 500 από τον error handler
+  }
+}
+```
+
+| Βάση / ORM | Unique violation | Foreign key violation |
+|---|---|---|
+| PostgreSQL (`pg`, Drizzle) | `code === "23505"` | `"23503"` |
+| Prisma | `PrismaClientKnownRequestError` με `code === "P2002"` | `"P2003"` |
+| MongoDB (Mongoose) | `MongoServerError` με `code === 11000` | (δεν υπάρχουν FK) |
+
+Η μετατροπή γίνεται στο **repository ή στο service**, όχι στον route handler: ο handler δεν πρέπει να ξέρει τι είναι το `23505`.
+
+## Mongoose με TypeScript
+
+```bash
+npm install mongoose
+```
+
+```ts
+import mongoose, { Schema, model, type InferSchemaType } from "mongoose";
+
+const TaskSchema = new Schema(
+  {
+    title: { type: String, required: true, trim: true, minlength: 2 },
+    priority: { type: String, enum: ["low", "medium", "high"], default: "medium" },
+    ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    tags: [String],
+  },
+  { timestamps: true }, // createdAt / updatedAt αυτόματα
+);
+
+export type TaskDoc = InferSchemaType<typeof TaskSchema>; // τύπος από το schema
+export const TaskModel = model("Task", TaskSchema);
+
+// Μία σύνδεση στο startup: το mongoose κρατά δικό του pool
+await mongoose.connect(config.MONGO_URL);
+
+// Queries
+const docs = await TaskModel.find({ ownerId }).sort({ createdAt: -1 }).limit(20).lean();
+const task = await TaskModel.create({ ownerId, title });
+```
+
+Τα δύο πιο συχνά θέματα με Mongoose σε API:
+
+- **`.lean()`** σε queries που απλώς επιστρέφεις ως JSON: δίνει plain objects αντί για πλήρη Mongoose documents (με getters, `save()` κ.λπ.). Είναι πολύ πιο γρήγορο και ελαφρύ.
+- **Invalid ObjectId**: το `GET /tasks/abc` κάνει `findById("abc")`, που πετάει `CastError` και θα γινόταν 500. Κάνε validate το id πριν το query (`mongoose.isValidObjectId(id)`, ή ένα Zod schema) και επίστρεψε 404 ή 400.
+
+## Migrations στο deploy
+
+```bash
+npx drizzle-kit generate   # παράγει SQL migration από τις αλλαγές του schema.ts
+npx drizzle-kit migrate    # την εφαρμόζει
+# Prisma: npx prisma migrate dev (development) / npx prisma migrate deploy (production)
+```
+
+<Exercise
+  question="Το app τρέχει migrate() μέσα στο server.ts πριν το app.listen(). Σε production έχεις 6 replicas που ξεκινούν ταυτόχρονα σε κάθε deploy. Ποιο είναι το πρόβλημα και ποια η λύση;"
+  options={[
+    "Έξι processes προσπαθούν να εφαρμόσουν τα ίδια migrations ταυτόχρονα (race, locks, μισά migrations). Τα migrations τρέχουν ως ξεχωριστό βήμα του deploy (CI job / release command), μία φορά, πριν ξεκινήσουν τα νέα instances.",
+    "Κανένα πρόβλημα: τα migrations είναι idempotent.",
+    "Πρέπει απλώς να μπει await πριν το migrate()."
+  ]}
+  correctOptionIndex={0}
+  explanation="Τα migrations είναι μια φορά ανά deploy, όχι ανά process. Τα περισσότερα εργαλεία έχουν κάποιο lock, αλλά το startup κάθε replica δεν πρέπει να εξαρτάται από αυτό, και ένα αποτυχημένο migration πρέπει να σταματήσει το deploy πριν φτάσει traffic. Επιπλέον, γράφε backward-compatible migrations (expand → migrate → contract), γιατί κατά το rolling deploy τρέχουν ταυτόχρονα η παλιά και η νέα έκδοση του κώδικα."
+/>
+
+## Πώς απαντάς στη συνέντευξη
+
+«How do you integrate a database into an Express API?»
+
+> I create one connection pool per process at startup — never per request, which would exhaust the database's connection limit — and close it in graceful shutdown; with many replicas or serverless I put PgBouncer or the provider's pooler in front. Data access lives in repositories that receive the client as a parameter, so services don't know which library is underneath and tests can inject a test database. My usual choice is Drizzle or Prisma: Drizzle when the team knows SQL and wants schema-as-TypeScript with no code generation, Prisma for its developer experience and migrations; for MongoDB, Mongoose with `InferSchemaType` and `.lean()` for read queries. Queries always filter by owner to avoid IDOR. Multi-step writes go in a transaction, and I make sure everything inside uses the transaction client, not the global one. I rely on unique constraints rather than check-then-insert, and map the database error — like Postgres `23505` or Prisma `P2002` — to a 409 in the repository. Migrations run once per deploy as a separate step, and they're backward compatible because old and new code run side by side during a rolling deploy.
+
+<Flashcards
+  title="Express + database — interview drills"
+  cards={[
+    {
+      question: "Πού δημιουργείς το connection pool;",
+      answer: "Μία φορά ανά process, στο startup (σε ένα module που κάνουν import τα repositories). Ποτέ ανά request. Το κλείνεις στο graceful shutdown με pool.end()."
+    },
+    {
+      question: "Prisma vs Drizzle;",
+      answer: "Prisma: δικό του schema + codegen, εξαιρετική DX και migrations, λιγότερο κοντά στο SQL. Drizzle: schema σε TypeScript, χωρίς codegen, API που μοιάζει με SQL, ελαφρύ. Και τα δύο δίνουν πλήρη type safety."
+    },
+    {
+      question: "Το κλασικό transaction bug;",
+      answer: "Χρήση του global client (db / prisma) αντί για το tx μέσα στο transaction callback. Αυτά τα queries τρέχουν σε άλλη σύνδεση και δεν γίνονται rollback. Λύση: τα repositories δέχονται τον client ως παράμετρο."
+    },
+    {
+      question: "Γιατί δεν αρκεί το «έλεγξε αν υπάρχει, μετά insert»;",
+      answer: "Race condition: δύο ταυτόχρονα requests περνούν και τα δύο τον έλεγχο. Βάλε unique constraint στη βάση και μετέτρεψε το error (23505 / P2002 / 11000) σε 409."
+    },
+    {
+      question: "Τι είναι IDOR και πώς το αποφεύγεις στο data layer;",
+      answer: "Insecure Direct Object Reference: το GET /tasks/:id επιστρέφει δεδομένα οποιουδήποτε αν ξέρεις το id. Φιλτράρεις πάντα με τον owner (where id AND ownerId) ή ελέγχεις ownership στο service."
+    },
+    {
+      question: "Γιατί .lean() στο Mongoose;",
+      answer: "Επιστρέφει plain JavaScript objects αντί για πλήρη Mongoose documents. Πολύ πιο γρήγορο και ελαφρύ για queries που απλώς στέλνεις ως JSON."
+    },
+    {
+      question: "Πότε τρέχουν τα migrations;",
+      answer: "Μία φορά ανά deploy, ως ξεχωριστό βήμα πριν τα νέα instances, όχι στο startup κάθε replica. Backward-compatible (expand → migrate → contract), γιατί η παλιά και η νέα έκδοση τρέχουν μαζί στο rolling deploy."
+    }
+  ]}
+/>
+
+<TrainingLab
+  title="Tasks API με PostgreSQL και Drizzle"
+  scenario="Αντικατέστησε το in-memory storage του typed tasks API με PostgreSQL (σε Docker) μέσω Drizzle, με repository layer, transactions και σωστή χαρτογράφηση των errors."
+  outcomes={[
+    "Να στήνεις σωστά τη σύνδεση και τον κύκλο ζωής της.",
+    "Να γράφεις typed repositories που προστατεύουν από IDOR.",
+    "Να χειρίζεσαι transactions και errors της βάσης όπως σε production."
+  ]}
+  steps={[
+    "docker run postgres, και db/client.ts με ένα Pool και drizzle().",
+    "db/schema.ts με users και tasks (enum, foreign key, index). drizzle-kit generate + migrate.",
+    "makeTaskRepo(db) με listByOwner, findById(id, ownerId) και insert.",
+    "Service createTaskWithCounter με transaction. Γράψε επίτηδες το bug (db αντί για tx), δες το, και διόρθωσέ το.",
+    "POST /users με unique email: 409 για duplicate χωρίς προηγούμενο SELECT.",
+    "/ready με SELECT 1 και pool.end() στο SIGTERM.",
+    "Bonus: υλοποίησε το ίδιο repository interface με Prisma ή Mongoose χωρίς να αλλάξεις service ή routes."
+  ]}
+  checkpoints={[
+    "Ένας χρήστης παίρνει 404 για task άλλου χρήστη.",
+    "Error μέσα στο transaction δεν αφήνει «μισά» δεδομένα.",
+    "Δύο ταυτόχρονες εγγραφές με το ίδιο email δίνουν μία 201 και μία 409, ποτέ 500."
+  ]}
+  mistakes={[
+    "Νέο Pool/PrismaClient ανά request.",
+    "Χρήση του global client μέσα σε transaction.",
+    "Check-then-insert αντί για unique constraint.",
+    "Query με μόνο το id χωρίς owner (IDOR).",
+    "Migrations στο startup κάθε replica."
+  ]}
+  mastery="Το μάθημα πέτυχε όταν το data layer σου είναι typed, ασφαλές απέναντι σε race conditions και IDOR, και αλλάζεις ORM χωρίς να αγγίξεις τη business logic."
+/>

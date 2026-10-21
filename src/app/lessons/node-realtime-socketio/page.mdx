@@ -1,0 +1,356 @@
+# Real-time με Express: Socket.IO & SSE
+
+Στο μάθημα WebSockets & Real-Time Apps είδες τις έννοιες: το upgrade handshake, πότε WebSocket και πότε SSE, rooms, scaling με Redis, reconnect. Εδώ τα **υλοποιείς** σε Express + TypeScript: έναν Socket.IO server με typed events, auth στο handshake, authorization στα rooms, acknowledgements, emit από REST routes, scaling σε πολλά instances, και ένα SSE endpoint χωρίς καμία βιβλιοθήκη. Στα interviews: «πώς στήνεις Socket.IO δίπλα στο Express;», «πώς κάνεις auth σε socket;», «πώς στέλνεις event από ένα REST endpoint;», «Socket.IO ή σκέτο WebSocket;».
+
+## Τι πρέπει να μπορείς στο τέλος
+
+- να στήνεις Socket.IO στον ίδιο HTTP server με το Express,
+- να ορίζεις typed events (server → client, client → server),
+- να κάνεις authentication στο handshake και authorization σε κάθε room join,
+- να κάνεις validate τα payloads των events και να απαντάς με acknowledgements,
+- να στέλνεις events από REST routes και services,
+- να κάνεις scale σε πολλά instances με το Redis adapter,
+- να γράφεις SSE endpoint σε σκέτο Express.
+
+## Socket.IO ή σκέτο WebSocket;
+
+Το **Socket.IO** δεν είναι «WebSocket». Είναι πρωτόκολλο **πάνω** από WebSocket (με fallback σε HTTP long-polling) και χρειάζεται τη δική του client βιβλιοθήκη. Ένας σκέτος `new WebSocket()` client **δεν** μπορεί να συνδεθεί σε Socket.IO server.
+
+| | Socket.IO | `ws` (σκέτο WebSocket) |
+|---|---|---|
+| Auto-reconnect | Ναι, με backoff | Το γράφεις μόνος σου |
+| Rooms / broadcast | Ενσωματωμένα | Το γράφεις μόνος σου |
+| Acknowledgements (request/response) | Ναι | Το γράφεις μόνος σου |
+| Multi-instance | Redis adapter (μία γραμμή) | Pub/Sub μόνος σου |
+| Client | `socket.io-client` (υποχρεωτικά) | Native `WebSocket` στον browser, οποιαδήποτε γλώσσα |
+| Overhead | Λίγο μεγαλύτερο | Ελάχιστο |
+
+Για app με chat, notifications ή collaboration, το **Socket.IO** σε γλιτώνει από πολλή δουλειά. Το **`ws`** το διαλέγεις όταν οι clients δεν είναι δικοί σου (δημόσιο WebSocket API, IoT, clients σε άλλες γλώσσες) ή όταν θες το ελάχιστο overhead.
+
+## Setup: Socket.IO στον ίδιο server
+
+```bash
+npm install socket.io
+npm install socket.io-client   # στο frontend
+```
+
+```ts
+// server.ts
+import { createServer } from "node:http";
+import express from "express";
+import { Server } from "socket.io";
+
+const app = express();
+const httpServer = createServer(app); // ΕΝΑΣ HTTP server για Express ΚΑΙ Socket.IO
+
+export const io = new Server<ClientToServerEvents, ServerToClientEvents, InterServerEvents, SocketData>(httpServer, {
+  cors: { origin: ["https://app.example.com"], credentials: true }, // όπως στο Express: allow-list
+});
+
+httpServer.listen(config.PORT); // ΟΧΙ app.listen(): αυτό θα έφτιαχνε δεύτερο server χωρίς Socket.IO
+```
+
+Το `app.listen()` εσωτερικά κάνει `http.createServer(app).listen()`. Για να μοιραστούν Express και Socket.IO την ίδια πόρτα, φτιάχνεις τον server ρητά και τον δίνεις και στα δύο.
+
+## Typed events
+
+Τα events είναι το contract ανάμεσα σε client και server. Ορίζονται μία φορά, σε αρχείο που μοιράζονται backend και frontend (π.χ. shared package):
+
+```ts
+// shared/events.ts
+export type TaskDto = { id: string; title: string; projectId: string };
+export type ChatMessage = { id: string; roomId: string; senderId: string; text: string; sentAt: string };
+type Ack = (res: { ok: true } | { ok: false; error: string }) => void;
+
+// Server → client
+export interface ServerToClientEvents {
+  "task:created": (task: TaskDto) => void;
+  "chat:message": (msg: ChatMessage) => void;
+  "notification:new": (n: { id: string; text: string }) => void;
+}
+
+// Client → server (το τελευταίο όρισμα είναι το acknowledgement callback)
+export interface ClientToServerEvents {
+  "project:join": (projectId: string, ack: Ack) => void;
+  "chat:send": (payload: { roomId: string; text: string }, ack: Ack) => void;
+}
+
+export interface InterServerEvents {}
+
+// Ό,τι κρατάς ανά σύνδεση (socket.data)
+export interface SocketData {
+  userId: string;
+}
+```
+
+Τώρα το `io.emit("task:creatd", ...)` (τυπογραφικό) ή ένα λάθος payload είναι **TypeScript error**, και στον server και στον client.
+
+## Authentication στο handshake
+
+```ts
+io.use((socket, next) => {
+  const token: unknown = socket.handshake.auth.token; // ο client το στέλνει στο connect
+  if (typeof token !== "string") return next(new Error("unauthorized"));
+  try {
+    const payload = z.object({ sub: z.string() }).parse(jwt.verify(token, config.JWT_SECRET));
+    socket.data.userId = payload.sub; // typed από το SocketData
+    next();
+  } catch {
+    next(new Error("unauthorized")); // ο client παίρνει connect_error με αυτό το μήνυμα
+  }
+});
+```
+
+Το `io.use` είναι middleware που τρέχει **μία φορά, στη σύνδεση**, πριν φτάσει οποιοδήποτε event. Αν η app χρησιμοποιεί cookie sessions αντί για JWT, μπορείς να ξαναχρησιμοποιήσεις το `express-session` middleware με `io.engine.use(sessionMiddleware)`.
+
+> Το token στέλνεται στο `auth` του handshake, **όχι** στο query string (`?token=...`): τα URLs καταλήγουν σε logs του proxy και του load balancer.
+
+## Rooms, authorization & acknowledgements
+
+```ts
+const ChatSend = z.object({
+  roomId: z.uuid(),
+  text: z.string().trim().min(1).max(2000),
+});
+
+io.on("connection", (socket) => {
+  const userId = socket.data.userId;
+
+  // Private room ανά χρήστη: για notifications σε όλες τις συσκευές/tabs του
+  socket.join(`user:${userId}`);
+
+  socket.on("project:join", async (projectId, ack) => {
+    // Authorization σε ΚΑΘΕ join: είναι μέλος;
+    if (!(await isProjectMember(userId, projectId))) return ack({ ok: false, error: "forbidden" });
+    await socket.join(`project:${projectId}`);
+    ack({ ok: true });
+  });
+
+  socket.on("chat:send", async (payload, ack) => {
+    // Οι τύποι ΔΕΝ είναι validation: ο client μπορεί να στείλει οτιδήποτε
+    const parsed = ChatSend.safeParse(payload);
+    if (!parsed.success) return ack({ ok: false, error: "invalid" });
+    if (!socket.rooms.has(`project:${parsed.data.roomId}`)) return ack({ ok: false, error: "forbidden" });
+
+    // Πρώτα στη βάση (source of truth), μετά broadcast
+    const saved = await messages.save({ ...parsed.data, senderId: userId });
+    io.to(`project:${parsed.data.roomId}`).emit("chat:message", {
+      id: saved.id,
+      roomId: parsed.data.roomId,
+      senderId: userId,
+      text: parsed.data.text,
+      sentAt: saved.sentAt.toISOString(),
+    });
+    ack({ ok: true });
+  });
+
+  socket.on("disconnect", (reason) => {
+    console.info({ userId, reason }, "socket disconnected"); // π.χ. "transport close", "ping timeout"
+  });
+});
+```
+
+Τα **acknowledgements** κάνουν ένα event να μοιάζει με request/response: ο client ξέρει αν το μήνυμα αποθηκεύτηκε ή γιατί απορρίφθηκε, αντί να «ελπίζει». Στον client:
+
+```ts
+const res = await socket.timeout(5000).emitWithAck("chat:send", { roomId, text });
+if (!res.ok) showError(res.error); // και αν δεν απαντήσει ο server σε 5s → throw
+```
+
+Τρία σημεία για το broadcast:
+
+```ts
+io.to("project:42").emit(...);      // σε ΟΛΟΥΣ στο room
+socket.to("project:42").emit(...);  // σε όλους στο room ΕΚΤΟΣ από τον αποστολέα
+socket.emit(...);                   // μόνο σε αυτή τη σύνδεση
+```
+
+## Emit από REST routes και services
+
+Τα περισσότερα real-time events **δεν** ξεκινούν από socket. Ξεκινούν από ένα κανονικό REST request ή ένα background job. Το `io` είναι απλώς ένα object που κάνεις import:
+
+```ts
+// routes/tasks.ts
+tasksRouter.post("/projects/:projectId/tasks", requireAuth, validateBody(CreateTaskSchema), async (req, res) => {
+  const task = await taskService.create({ ...req.body, projectId: req.params.projectId, ownerId: req.user!.id });
+
+  // Ενημέρωσε όσους βλέπουν το project, αφού γίνει η εγγραφή
+  io.to(`project:${task.projectId}`).emit("task:created", toTaskDto(task));
+
+  res.status(201).json({ data: task });
+});
+```
+
+Σε καθαρότερη αρχιτεκτονική, το service δεν ξέρει για Socket.IO. Εκπέμπει ένα domain event (π.χ. μέσω `EventEmitter` ή ενός μικρού `notifier` που δέχεται με dependency injection), και ένα ξεχωριστό module το μετατρέπει σε `io.emit`. Έτσι το service μένει testable χωρίς socket server.
+
+<Exercise
+  question="Ο χρήστης στέλνει { roomId: 'X' } στο project:join, και ο server κάνει socket.join(`project:${roomId}`) χωρίς άλλο έλεγχο. Ποιο είναι το πρόβλημα;"
+  options={[
+    "Οποιοσδήποτε authenticated χρήστης μπορεί να μπει σε οποιοδήποτε room και να ακούει μηνύματα άλλων ομάδων. Χρειάζεται authorization (isProjectMember) σε κάθε join.",
+    "Κανένα, αφού έγινε auth στο handshake.",
+    "Τα room names δεν μπορούν να έχουν ':'."
+  ]}
+  correctOptionIndex={0}
+  explanation="Το authentication λέει ποιος είσαι, όχι σε τι έχεις πρόσβαση. Κάθε join είναι μια αίτηση πρόσβασης σε δεδομένα, όπως ένα GET /projects/:id, και θέλει τον ίδιο έλεγχο. Είναι το socket-ισοδύναμο του IDOR."
+/>
+
+## Scaling: Redis adapter
+
+Με δύο instances, ένα `io.to("project:42").emit()` στο instance A δεν φτάνει στους χρήστες που είναι συνδεδεμένοι στο instance B. Το **Redis adapter** μοιράζει τα broadcasts σε όλα τα instances μέσω Redis Pub/Sub:
+
+```bash
+npm install @socket.io/redis-adapter redis
+```
+
+```ts
+import { createAdapter } from "@socket.io/redis-adapter";
+import { createClient } from "redis";
+
+const pubClient = createClient({ url: config.REDIS_URL });
+const subClient = pubClient.duplicate(); // το subscribe χρειάζεται δική του σύνδεση
+await Promise.all([pubClient.connect(), subClient.connect()]);
+
+io.adapter(createAdapter(pubClient, subClient));
+// Από εδώ και πέρα, το io.to(room).emit() φτάνει σε ΟΛΑ τα instances
+```
+
+Δύο ακόμα απαιτήσεις στο deploy:
+
+- **Sticky sessions** στον load balancer, αν επιτρέπεις long-polling: τα HTTP requests μιας σύνδεσης πρέπει να πηγαίνουν στο ίδιο instance. Εναλλακτικά, `transports: ["websocket"]` στον client, οπότε δεν χρειάζεται (αλλά χάνεις το fallback).
+- Ο proxy (nginx κ.λπ.) πρέπει να περνά τα `Upgrade`/`Connection` headers και να έχει αρκετά μεγάλο timeout για idle συνδέσεις.
+
+## SSE σε σκέτο Express
+
+Για ροή **μόνο** από τον server προς τον client (progress, logs, AI tokens, live feed), το SSE δεν χρειάζεται καμία βιβλιοθήκη. Είναι ένα HTTP response που δεν κλείνει:
+
+```ts
+app.get("/jobs/:id/events", requireAuth, async (req, res) => {
+  const job = await jobs.findForUser(req.params.id, req.user!.id); // authorization όπως σε κάθε GET
+  if (!job) return res.status(404).end();
+
+  res.set({
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  res.flushHeaders(); // στείλε τα headers αμέσως: ο client ξέρει ότι συνδέθηκε
+
+  const send = (event: string, data: unknown) =>
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); // κενή γραμμή = τέλος μηνύματος
+
+  const unsubscribe = jobEvents.subscribe(job.id, (update) => {
+    send("progress", update);
+    if (update.progress === 100) {
+      send("done", { jobId: job.id });
+      res.end();
+    }
+  });
+
+  // Σχόλιο κάθε 15s: κρατά τη σύνδεση ζωντανή από proxies που κόβουν idle connections
+  const heartbeat = setInterval(() => res.write(": ping\n\n"), 15_000);
+
+  // ΠΑΝΤΑ cleanup όταν ο client φύγει, αλλιώς leak σε listeners και timers
+  req.on("close", () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+  });
+});
+```
+
+Ο browser το διαβάζει με το native `EventSource`, που κάνει **αυτόματο reconnect** (το βλέπεις στο μάθημα Real-time στη React). Δύο περιορισμοί: το `EventSource` δεν στέλνει custom headers (άρα auth με cookie, ή `fetch` με streaming αντί για `EventSource`), και αν υπάρχει `compression()` middleware, μπορεί να κρατά τα δεδομένα στο buffer. Γι' αυτό εξαιρείς τα `text/event-stream` responses από το compression.
+
+<PredictOutput
+  title="Το ξεχασμένο cleanup"
+  code={`app.get("/feed", (req, res) => {
+  res.set({ "Content-Type": "text/event-stream" });
+  res.flushHeaders();
+  const timer = setInterval(() => {
+    res.write("data: " + JSON.stringify(getLatest()) + "\\n\\n");
+  }, 1000);
+  // κανένα req.on("close")
+});
+
+// 1.000 χρήστες ανοίγουν και κλείνουν τη σελίδα 10 φορές ο καθένας. Τι μένει;`}
+  options={[
+    "10.000 intervals που τρέχουν για πάντα και γράφουν σε κλειστές συνδέσεις: memory/CPU leak",
+    "Τίποτα, το Express καθαρίζει μόνο του όταν κλείσει η σύνδεση",
+    "1.000 intervals, ένα ανά χρήστη",
+    "Το Node κάνει crash αμέσως"
+  ]}
+  correctOptionIndex={0}
+  answer="10.000 ορφανά intervals"
+  explanation="Το Express δεν ξέρει για τα δικά σου timers και subscriptions. Όταν ο client φύγει, το interval συνεχίζει. Κάθε επίσκεψη προσθέτει ένα. Το req.on('close', () => clearInterval(timer)) είναι υποχρεωτικό σε κάθε long-lived response, όπως το cleanup ενός useEffect στη React."
+/>
+
+## Πώς απαντάς στη συνέντευξη
+
+«How would you add real-time updates to an Express API?»
+
+> First I'd check the direction of the data: if it only flows from server to client — progress, notifications, streamed output — I use SSE, which is just a long-lived HTTP response in Express, with a heartbeat and cleanup on `req.on("close")`. For two-way communication like chat or collaboration I use Socket.IO on the same HTTP server as Express. I type the events with shared interfaces, so client and server agree on names and payloads. I authenticate once in the handshake with `io.use`, using the token from `handshake.auth`, not the query string, and I authorize every room join, because authentication doesn't mean access to every project. Event payloads are validated with Zod like any request body, and I use acknowledgements so the client knows whether a message was accepted. Most events actually originate from REST routes or jobs, so the service emits a domain event that a small module turns into `io.to(room).emit`, after the write to the database, which stays the source of truth. To scale out I add the Redis adapter so broadcasts reach every instance, and configure sticky sessions or WebSocket-only transport.
+
+<Flashcards
+  title="Socket.IO & SSE με Express — interview drills"
+  cards={[
+    {
+      question: "Γιατί createServer(app) αντί για app.listen();",
+      answer: "Για να μοιραστούν Express και Socket.IO τον ίδιο HTTP server και την ίδια πόρτα. Το app.listen() φτιάχνει δικό του server που δεν ξέρει για το Socket.IO."
+    },
+    {
+      question: "Μπορεί ο native WebSocket του browser να συνδεθεί σε Socket.IO server;",
+      answer: "Όχι. Το Socket.IO έχει δικό του πρωτόκολλο πάνω από WebSocket/long-polling και χρειάζεται socket.io-client. Για native WebSocket clients χρησιμοποιείς το ws."
+    },
+    {
+      question: "Πού κάνεις auth στο Socket.IO;",
+      answer: "Στο handshake με io.use(): διαβάζεις το token από socket.handshake.auth, το επαληθεύεις και βάζεις το userId στο socket.data. Σε αποτυχία next(new Error(...)) → connect_error στον client."
+    },
+    {
+      question: "Τι είναι τα acknowledgements;",
+      answer: "Callback (ή emitWithAck με promise) που καλεί ο server για να απαντήσει σε ένα event: ok ή error. Κάνει το event request/response, με timeout στον client."
+    },
+    {
+      question: "Γιατί Redis adapter;",
+      answer: "Σε πολλά instances, το io.to(room).emit() φτάνει μόνο στα sockets του τρέχοντος instance. Ο adapter μοιράζει τα broadcasts σε όλα μέσω Redis Pub/Sub."
+    },
+    {
+      question: "Τα 4 υποχρεωτικά ενός SSE endpoint σε Express;",
+      answer: "Content-Type: text/event-stream και no-cache, flushHeaders(), μηνύματα 'data: ...\\n\\n', heartbeat για τους proxies, και cleanup στο req.on('close')."
+    },
+    {
+      question: "Πρώτα emit ή πρώτα αποθήκευση;",
+      answer: "Πρώτα αποθήκευση στη βάση (source of truth), μετά emit. Αλλιώς οι clients βλέπουν κάτι που ίσως δεν αποθηκεύτηκε ποτέ, και μετά από reconnect το «χάνουν»."
+    }
+  ]}
+/>
+
+<TrainingLab
+  title="Live project board"
+  scenario="Πρόσθεσε real-time στο typed tasks API: όσοι βλέπουν ένα project βλέπουν αμέσως τα νέα tasks και ένα chat της ομάδας, και ένα export job δείχνει live progress με SSE."
+  outcomes={[
+    "Να στήνεις typed Socket.IO server δίπλα στο Express.",
+    "Να εφαρμόζεις authentication, authorization και validation σε real-time events.",
+    "Να επιλέγεις SSE όταν αρκεί και να το υλοποιείς χωρίς leaks."
+  ]}
+  steps={[
+    "shared/events.ts με ServerToClientEvents, ClientToServerEvents και SocketData.",
+    "createServer(app) + new Server<...>() με CORS allow-list. Επιβεβαίωσε ότι το REST API δουλεύει ακόμα.",
+    "io.use με JWT από το handshake.auth. Δοκίμασε σύνδεση χωρίς token και δες το connect_error.",
+    "project:join με isProjectMember και ack. chat:send με Zod validation, αποθήκευση και broadcast.",
+    "Στο POST /projects/:projectId/tasks κάνε emit task:created μετά την εγγραφή.",
+    "SSE endpoint για το progress του export με heartbeat και cleanup. Άνοιξε και κλείσε το tab 20 φορές και επιβεβαίωσε ότι δεν μένουν timers.",
+    "Δύο instances + Redis adapter: ένας χρήστης σε κάθε instance βλέπει τα μηνύματα του άλλου."
+  ]}
+  checkpoints={[
+    "Λάθος event name ή payload βγάζει TypeScript error και στις δύο πλευρές.",
+    "Ένας χρήστης δεν μπορεί να μπει σε project που δεν ανήκει.",
+    "Με δύο instances και Redis adapter, τα broadcasts φτάνουν σε όλους."
+  ]}
+  mistakes={[
+    "app.listen() αντί για httpServer.listen() → το Socket.IO δεν απαντά.",
+    "Token στο query string.",
+    "socket.join χωρίς authorization.",
+    "Εμπιστοσύνη στους τύπους των payloads χωρίς validation.",
+    "SSE χωρίς req.on('close') cleanup.",
+    "Emit πριν την αποθήκευση στη βάση."
+  ]}
+  mastery="Το μάθημα πέτυχε όταν στήνεις real-time λειτουργίες που είναι typed, ασφαλείς ανά room, και δουλεύουν σε πολλά instances, και ξέρεις πότε αρκεί το SSE."
+/>

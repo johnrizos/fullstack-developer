@@ -1,0 +1,429 @@
+# Express με TypeScript
+
+Το Express γράφτηκε σε JavaScript, αλλά σχεδόν κάθε νέο Express project σήμερα είναι σε TypeScript. Η σύνδεση των δύο δεν είναι αυτονόητη: χρειάζεσαι setup, τύπους για `req`/`res`, έναν τρόπο να «διδάξεις» στο TypeScript τι προσθέτουν τα middleware σου στο `req`, και validation που παράγει τύπους. Από εδώ και πέρα, όλος ο κώδικας του track είναι typed. Στα interviews: «πώς βάζεις τύπο στο `req.body`;», «πώς προσθέτεις `req.user`;», «γιατί δεν αρκεί ο τύπος για validation;», «τι άλλαξε στο Express 5;».
+
+## Τι πρέπει να μπορείς στο τέλος
+
+- να στήνεις Express + TypeScript project (dev με watch, build, production run),
+- να εξηγείς τι κάνει το `@types/express` και πώς βγαίνουν τύποι από τα route params,
+- να γράφεις typed handlers με τα generics του `Request` και `Response`,
+- να προσθέτεις `req.user` με declaration merging,
+- να γράφεις validation middleware με Zod που περνά typed `req.body` στον handler,
+- να γράφεις typed error handler και custom error classes,
+- να ξέρεις τις αλλαγές του Express 5 που σπάνε παλιό κώδικα.
+
+## Setup
+
+```bash
+npm init -y
+npm install express zod
+npm install -D typescript @types/express @types/node tsx
+npx tsc --init
+```
+
+- **`@types/express`**: το Express δεν έχει δικούς του τύπους, τους δίνει το DefinitelyTyped. Χωρίς αυτό, το `import express` είναι `any`.
+- **`tsx`**: τρέχει TypeScript απευθείας στο development (με watch), χωρίς βήμα build.
+
+```json
+// package.json
+{
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "start": "node dist/server.js"
+  }
+}
+```
+
+```json
+// tsconfig.json
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "rootDir": "src",
+    "outDir": "dist",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}
+```
+
+Η πιο συχνή απορία σε αυτό το setup:
+
+```ts
+// src/server.ts
+import { app } from "./app.js"; // .js, ΟΧΙ .ts — και ΟΧΙ χωρίς extension
+```
+
+Με `"module": "nodenext"` και ESM, το Node απαιτεί extension στα relative imports. Γράφεις `.js` γιατί αυτό θα υπάρχει στο `dist/` μετά το build. Το TypeScript ξέρει να βρει το αντίστοιχο `.ts`.
+
+> **Χωρίς tsx:** από το Node 22.18 (και σε όλο το Node 24), το `node src/server.ts` τρέχει TypeScript απευθείας με **type stripping**: απλώς σβήνει τους τύπους, χωρίς type checking. Δουλεύει μόνο με «erasable» σύνταξη, οπότε όχι `enum`, όχι `namespace` με κώδικα, όχι parameter properties (`constructor(public x)`). Βάλε `"erasableSyntaxOnly": true` στο tsconfig για να σε προειδοποιεί, και γράφε imports με `.ts` (`"allowImportingTsExtensions": true`, ή `"rewriteRelativeImportExtensions": true` αν κάνεις και build).
+
+Σε κάθε περίπτωση, **ούτε το tsx ούτε το Node κάνουν type checking**. Το `npm run typecheck` (ή `tsc` στο build) τρέχει στο CI. Αλλιώς τα type errors περνούν απαρατήρητα.
+
+## Typed handlers: τα generics του Request
+
+Το `Request` έχει τέσσερα generics, με αυτή τη σειρά:
+
+```txt
+Request<Params, ResBody, ReqBody, ReqQuery>
+          │        │        │        └─ req.query
+          │        │        └─ req.body
+          │        └─ τι στέλνεις με res.json() (σπάνια το ορίζεις εδώ)
+          └─ req.params
+```
+
+Τα **params** τα βρίσκει μόνο του από το path:
+
+```ts
+app.get("/users/:userId/posts/:postId", (req, res) => {
+  req.params.userId; // string
+  req.params.postId; // string
+  req.params.id;     // ❌ TS error: Property 'id' does not exist on type '{ userId: string; postId: string; }'
+});
+```
+
+Όταν ο handler είναι σε ξεχωριστή function (συνηθισμένο σε controllers), δεν υπάρχει path για να τον μαντέψει, οπότε τα δηλώνεις:
+
+```ts
+import type { Request, Response } from "express";
+
+type Task = { id: string; title: string };
+type ApiResponse<T> = { data: T };
+
+export async function updateTask(
+  req: Request<{ id: string }, ApiResponse<Task>, { title?: string }>,
+  res: Response<ApiResponse<Task>>,
+) {
+  const task = await taskService.update(req.params.id, req.body);
+  res.json({ data: task });       // ✅
+  // res.json({ data: "oops" });  // ❌ TS error: το body του response είναι typed
+}
+```
+
+Το `Response<ApiResponse<Task>>` είναι χρήσιμο: σε εγγυάται ότι το response ταιριάζει με το contract που περιμένει ο client.
+
+Για middleware και handlers που περνάς ως τιμές υπάρχει το `RequestHandler`, ώστε να μη γράφεις τρεις τύπους:
+
+```ts
+import type { RequestHandler } from "express";
+
+export const requestTimer: RequestHandler = (req, res, next) => {
+  const start = performance.now();
+  res.on("finish", () => console.info(`${req.method} ${req.path} ${res.statusCode} ${Math.round(performance.now() - start)}ms`));
+  next();
+};
+```
+
+## Ο τύπος ΔΕΝ είναι validation
+
+<PredictOutput
+  title="Typed body, χωρίς validation"
+  code={`app.post("/transfer", (req: Request<{}, unknown, { amount: number }>, res) => {
+  const fee = req.body.amount * 0.01;
+  res.json({ fee });
+});
+
+// Ο client στέλνει: POST /transfer  {"amount": "100abc"}
+// Τι επιστρέφει;`}
+  options={[
+    '{"fee": null}: το "100abc" * 0.01 είναι NaN, και το NaN γίνεται null στο JSON',
+    "TypeScript error στο runtime",
+    "422, γιατί το amount δεν είναι number",
+    '{"fee": 1}'
+  ]}
+  correctOptionIndex={0}
+  answer='{"fee": null}'
+  explanation="Οι τύποι σβήνονται στο build. Το { amount: number } είναι μια υπόσχεση που δίνεις εσύ στον compiler, όχι έλεγχος. Στο runtime το req.body είναι ό,τι έστειλε ο client. Γι' αυτό ο τύπος του body πρέπει να βγαίνει ΑΠΟ validation (Zod), όχι να δηλώνεται χειροκίνητα."
+/>
+
+Το `req.body` είναι by default `any`: ό,τι κι αν έστειλε ο client. Η σωστή ροή είναι: **validate → ο τύπος προκύπτει από το schema**.
+
+## Validation middleware με typed body
+
+```ts
+// middleware/validate.ts
+import type { RequestHandler } from "express";
+import { z } from "zod";
+
+export function validateBody<S extends z.ZodType>(
+  schema: S,
+): RequestHandler<Record<string, string>, unknown, z.output<S>> {
+  return (req, res, next) => {
+    const result = schema.safeParse(req.body);
+    if (!result.success) {
+      res.status(422).json({ errors: z.flattenError(result.error).fieldErrors });
+      return;
+    }
+    req.body = result.data; // καθαρά, coerced δεδομένα (π.χ. με defaults)
+    next();
+  };
+}
+```
+
+```ts
+// routes/tasks.ts
+export const CreateTaskSchema = z.object({
+  title: z.string().trim().min(2).max(200),
+  priority: z.enum(["low", "medium", "high"]).default("medium"),
+});
+
+tasksRouter.post("/", requireAuth, validateBody(CreateTaskSchema), async (req, res) => {
+  req.body.title;    // string
+  req.body.priority; // "low" | "medium" | "high" (το default έχει ήδη εφαρμοστεί)
+  const task = await taskService.create({ ...req.body, ownerId: req.user!.id });
+  res.status(201).json({ data: task });
+});
+```
+
+Ο τύπος του `req.body` στον handler **προκύπτει από το schema** που πέρασες στο `validateBody`. Ένας ορισμός, και για runtime έλεγχο και για τύπο, όπως στο React Hook Form + Zod. Μάλιστα, αν το schema μπει σε shared package, το ίδιο schema το χρησιμοποιούν και η φόρμα στο frontend και το API.
+
+Για **query** και **params** κάνε parse μέσα στον handler. Στο Express 5 το `req.query` είναι read-only, οπότε δεν μπορείς να το αντικαταστήσεις από middleware:
+
+```ts
+const ListQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1), // το query είναι πάντα string → coerce
+  q: z.string().optional(),
+});
+
+tasksRouter.get("/", async (req, res) => {
+  const { page, q } = ListQuery.parse(req.query); // ZodError → error handler → 422
+  res.json({ data: await taskService.list({ page, q }) });
+});
+```
+
+## req.user: declaration merging
+
+Το auth middleware βάζει τον χρήστη στο `req`. Σε JavaScript απλώς γράφεις `req.user = ...`. Σε TypeScript:
+
+```ts
+req.user = { id: payload.sub, role: payload.role };
+// ❌ Property 'user' does not exist on type 'Request'
+```
+
+Το `Request` δεν ξέρει τίποτα για το `user`. Το προσθέτεις με **declaration merging**: ένα `.d.ts` αρχείο που «ανοίγει» το interface του Express και του προσθέτει πεδίο.
+
+```ts
+// src/types/express.d.ts
+import type { AuthUser } from "../auth.js";
+
+declare global {
+  namespace Express {
+    interface Request {
+      user?: AuthUser; // optional: δεν περνούν όλα τα routes από auth
+    }
+  }
+}
+
+export {}; // κάνει το αρχείο module, ώστε να επιτρέπεται το declare global
+```
+
+Τώρα το `req.user` υπάρχει **σε κάθε** request, με τύπο `AuthUser | undefined`. Το `?` είναι σωστό: σε ένα public route ο χρήστης πράγματι δεν υπάρχει. Στα protected routes:
+
+```ts
+// middleware/auth.ts
+const TokenPayload = z.object({ sub: z.string(), role: z.enum(["user", "admin"]) });
+
+export const requireAuth: RequestHandler = (req, res, next) => {
+  const header = req.headers.authorization;
+  const token = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
+  if (!token) {
+    res.status(401).json({ error: "Missing token" });
+    return;
+  }
+  try {
+    // Το jwt.verify επιστρέφει string | JwtPayload: κάνε validate και αυτό
+    const payload = TokenPayload.parse(jwt.verify(token, config.JWT_SECRET));
+    req.user = { id: payload.sub, role: payload.role };
+    next();
+  } catch {
+    res.status(401).json({ error: "Invalid or expired token" });
+  }
+};
+
+// Στον handler μετά το requireAuth:
+const userId = req.user!.id; // το ! είναι ασφαλές ΜΟΝΟ επειδή το requireAuth προηγείται
+```
+
+> **Αν χρησιμοποιείς Passport:** το `@types/passport` έχει ήδη δηλώσει `req.user?: Express.User` (ένα άδειο interface), και η δική σου δήλωση θα συγκρουστεί μαζί του. Τότε επεκτείνεις το `User` αντί για το `Request`: `interface User extends AuthUser {}` μέσα στο `namespace Express`. Προσοχή: με `skipLibCheck: true` το TypeScript δεν ελέγχει τα `.d.ts` αρχεία, οπότε η σύγκρουση δεν εμφανίζεται ως error. Απλώς το `req.user` καταλήγει με λάθος τύπο.
+
+Το ίδιο pattern χρησιμοποιείς για οτιδήποτε προσθέτουν τα middleware σου: `req.requestId`, `req.tenant` κ.λπ. Για δεδομένα που αφορούν μόνο ένα request μπορείς να χρησιμοποιήσεις και `res.locals`, που είναι επίσης typed μέσω `Response<Body, Locals>`.
+
+## Typed errors & error handler
+
+```ts
+// errors.ts
+export class AppError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+    public readonly code = "APP_ERROR",
+  ) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
+export class NotFoundError extends AppError {
+  constructor(resource: string) {
+    super(404, `${resource} not found`, "NOT_FOUND");
+  }
+}
+```
+
+```ts
+// middleware/error-handler.ts
+import type { ErrorRequestHandler } from "express";
+import { ZodError, z } from "zod";
+
+export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
+  if (err instanceof ZodError) {
+    res.status(422).json({ errors: z.flattenError(err).fieldErrors });
+    return;
+  }
+  if (err instanceof AppError) {
+    res.status(err.statusCode).json({ error: { code: err.code, message: err.message } });
+    return;
+  }
+  console.error(err); // log εσωτερικά — ΠΟΤΕ τα details στον client
+  res.status(500).json({ error: { code: "INTERNAL", message: "Internal server error" } });
+};
+```
+
+Το `ErrorRequestHandler` δίνει τύπους στις 4 παραμέτρους. Το `err` μπορεί να είναι **οτιδήποτε** (και ένα `throw "string"`), γι' αυτό κάνεις narrowing με `instanceof` πριν διαβάσεις πεδία.
+
+Στο service απλώς κάνεις `throw new NotFoundError("Task")`, και στο Express 5 φτάνει μόνο του στον handler:
+
+```ts
+tasksRouter.get("/:id", async (req, res) => {
+  const task = await taskService.get(req.params.id);
+  if (!task) throw new NotFoundError("Task"); // → errorHandler → 404, χωρίς try/catch
+  res.json({ data: task });
+});
+```
+
+## Express 5: τι άλλαξε
+
+Το `npm install express` δίνει πλέον **Express 5** (έγινε η default έκδοση το 2025). Πολλά tutorials και υπάρχοντα codebases είναι ακόμα σε Express 4. Αυτά σπάνε:
+
+| | Express 4 | Express 5 |
+|---|---|---|
+| Error σε async handler | Το request κρεμάει (χρειάζεται try/catch ή wrapper) | Πάει αυτόματα στον error handler |
+| Wildcard | `app.get("/files/*")` | `app.get("/files/*splat")` (πρέπει να έχει όνομα) |
+| Optional param | `"/users/:id?"` | `"/users{/:id}"` |
+| `req.query` | Writable | Read-only getter (κάνε parse σε μεταβλητή) |
+| `req.body` χωρίς body parser | `{}` | `undefined` |
+| Node | 0.10+ | 18+ |
+
+Το πρώτο είναι το πιο σημαντικό: το «async error trap» του επόμενου μαθήματος αφορά το **Express 4**. Στο Express 5 ένα rejected promise από handler καλεί μόνο του το `next(err)`.
+
+<Exercise
+  question="Γράφεις req.user = user σε ένα middleware και το TypeScript λέει «Property 'user' does not exist on type 'Request'». Ποια είναι η σωστή λύση;"
+  options={[
+    "Declaration merging: ένα .d.ts με declare global { namespace Express { interface Request { user?: AuthUser } } }.",
+    "(req as any).user = user σε κάθε σημείο.",
+    "Ένα δικό σου interface MyRequest extends Request, και το χρησιμοποιείς στη θέση του Request σε όλους τους handlers."
+  ]}
+  correctOptionIndex={0}
+  explanation="Το declaration merging επεκτείνει το interface του Express μία φορά, για όλη την εφαρμογή. Το as any σβήνει όλο το type safety. Το custom interface δεν ταιριάζει με την υπογραφή που περιμένει το app.get (θα χρειαστείς casts) και πρέπει να το θυμάσαι σε κάθε handler."
+/>
+
+<Exercise
+  question="Δηλώνεις req: Request<{}, unknown, CreateUserBody>. Γιατί αυτό δεν είναι αρκετό;"
+  options={[
+    "Οι τύποι σβήνονται στο runtime. Το req.body είναι ό,τι στείλει ο client. Ο τύπος πρέπει να προκύπτει από runtime validation (π.χ. Zod schema → z.output), όχι από δήλωση.",
+    "Γιατί λείπει το ReqQuery generic.",
+    "Είναι αρκετό, αφού το TypeScript ελέγχει το body."
+  ]}
+  correctOptionIndex={0}
+  explanation="Το TypeScript ελέγχει τον δικό σου κώδικα, όχι τα δεδομένα που έρχονται από το δίκτυο. Ένα δηλωμένο CreateUserBody χωρίς validation είναι ψέμα που λες στον compiler. Validate στα σύνορα, και άφησε τον τύπο να βγει από το schema."
+/>
+
+<Exercise
+  question="Μεταφέρεις app από Express 4 σε 5. Το app.get('/assets/*', ...) πετάει error στο startup και ένα middleware που έκανε req.query = parsed σκάει. Τι αλλάζεις;"
+  options={[
+    "Το wildcard παίρνει όνομα ('/assets/*splat'), και το parsed query πάει σε μεταβλητή ή στο res.locals αντί να αντικαθιστά το req.query (που είναι πλέον getter).",
+    "Γυρνάς στο Express 4: το 5 δεν είναι production-ready.",
+    "Βάζεις try/catch γύρω από το app.get."
+  ]}
+  correctOptionIndex={0}
+  explanation="Το Express 5 χρησιμοποιεί νεότερο path-to-regexp, όπου τα wildcards πρέπει να έχουν όνομα (το αποτέλεσμα είναι req.params.splat, ένα array). Το req.query έγινε read-only getter. Και τα δύο είναι μικρές, μηχανικές αλλαγές."
+/>
+
+## Πώς απαντάς στη συνέντευξη
+
+«How do you use TypeScript with Express?»
+
+> I install `@types/express`, run the app with `tsx watch` in development and type-check separately with `tsc --noEmit` in CI, because neither tsx nor Node's type stripping checks types. Route params are inferred from the path string, and for handlers defined outside the route I use the `Request<Params, ResBody, ReqBody, Query>` generics, plus `Response<T>` so the response body matches the API contract. The key point is that a type on `req.body` is not validation: types are erased at runtime, so I validate at the boundary with Zod and let the type come from the schema — a `validateBody(schema)` middleware passes a typed, parsed body to the handler. For things middleware adds to the request, like the authenticated user, I use declaration merging on `Express.Request` with an optional `user`. Errors are custom classes with a status code, narrowed with `instanceof` in a typed `ErrorRequestHandler`. And I'd mention Express 5: async errors now reach the error handler automatically, wildcards need names, and `req.query` is read-only.
+
+<Flashcards
+  title="Express + TypeScript — interview drills"
+  cards={[
+    {
+      question: "Τι κάνει το @types/express;",
+      answer: "Δίνει τους TypeScript τύπους του Express (από το DefinitelyTyped), γιατί το ίδιο το Express είναι σε JavaScript. Χωρίς αυτό, τα πάντα είναι any."
+    },
+    {
+      question: "Η σειρά των generics του Request;",
+      answer: "Request<Params, ResBody, ReqBody, ReqQuery>. Τα params τα βρίσκει μόνο του από το path όταν ο handler είναι inline στο app.get('/users/:id', ...)."
+    },
+    {
+      question: "Πώς προσθέτεις req.user;",
+      answer: "Declaration merging σε .d.ts: declare global { namespace Express { interface Request { user?: AuthUser } } } και export {}. Optional, γιατί δεν περνούν όλα τα routes από auth."
+    },
+    {
+      question: "Γιατί ο τύπος στο req.body δεν αρκεί;",
+      answer: "Οι τύποι σβήνονται στο runtime, και το body είναι ό,τι στείλει ο client. Validate με Zod και άφησε τον τύπο να προκύψει από το schema (z.output / z.infer)."
+    },
+    {
+      question: "tsx / node file.ts κάνουν type checking;",
+      answer: "Όχι. Μόνο αφαιρούν τους τύπους και τρέχουν. Το type checking γίνεται με tsc --noEmit (στο CI και στο build)."
+    },
+    {
+      question: "Γιατί import './app.js' σε .ts αρχείο;",
+      answer: "Με module nodenext + ESM, το Node θέλει extension, και μετά το build το αρχείο θα είναι .js. Το TypeScript αντιστοιχίζει το .js στο .ts κατά το type checking."
+    },
+    {
+      question: "Οι τρεις αλλαγές του Express 5 που σπάνε παλιό κώδικα;",
+      answer: "Τα async errors πάνε αυτόματα στον error handler. Τα wildcards θέλουν όνομα (/*splat) και τα optional params γράφονται {/:id}. Το req.query είναι read-only."
+    }
+  ]}
+/>
+
+<TrainingLab
+  title="Typed tasks API σε Express 5"
+  scenario="Μετέτρεψε το tasks API του προηγούμενου μαθήματος σε πλήρως typed Express 5 + TypeScript project, χωρίς ούτε ένα any."
+  outcomes={[
+    "Να στήνεις dev/build/typecheck workflow για Express + TypeScript.",
+    "Να παράγεις τους τύπους των requests από Zod schemas.",
+    "Να επεκτείνεις τους τύπους του Express με declaration merging."
+  ]}
+  steps={[
+    "Setup: express, zod, typescript, @types/express, @types/node, tsx. Scripts dev/typecheck/build/start.",
+    "tsconfig με strict και module nodenext. Δες τι γίνεται αν παραλείψεις το .js στα imports.",
+    "validateBody middleware και CreateTaskSchema. Επιβεβαίωσε ότι ο handler βλέπει typed req.body.",
+    "ListQuery schema για page/q με coerce, parse μέσα στον handler.",
+    "types/express.d.ts με user?: AuthUser και requireAuth middleware.",
+    "AppError/NotFoundError και ErrorRequestHandler που χειρίζεται ZodError, AppError και άγνωστα errors.",
+    "Ένας async handler που κάνει throw χωρίς try/catch: έλεγξε ότι φτάνει στον error handler."
+  ]}
+  checkpoints={[
+    "Το npm run typecheck περνά με strict mode και χωρίς any.",
+    "Ένα λάθος όνομα param (req.params.id σε route /:taskId) βγάζει TypeScript error.",
+    "Ένα άκυρο body επιστρέφει 422 με errors ανά πεδίο, και ένα άγνωστο error επιστρέφει 500 χωρίς stack trace."
+  ]}
+  mistakes={[
+    "Δηλωμένος τύπος στο req.body χωρίς runtime validation.",
+    "(req as any).user αντί για declaration merging.",
+    "Μόνο tsx στο CI, χωρίς tsc --noEmit: τα type errors δεν πιάνονται.",
+    "Ανάθεση στο req.query στο Express 5."
+  ]}
+  mastery="Το μάθημα πέτυχε όταν το API σου είναι typed από άκρη σε άκρη, οι τύποι των inputs προκύπτουν από validation, και εξηγείς γιατί τύπος ≠ validation."
+/>

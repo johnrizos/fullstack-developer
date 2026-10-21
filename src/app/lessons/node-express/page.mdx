@@ -10,6 +10,8 @@
 - να κρατάς το route handler «λεπτό» (μόνο HTTP concerns),
 - να στέλνεις σωστά JSON responses και status codes.
 
+> Ο κώδικας του track είναι **TypeScript** σε **Express 5** (η default έκδοση του `npm install express`). Εδώ εστιάζουμε στο πώς δουλεύει το Express. Το setup και τους τύπους (`@types/express`, typed `req.body`, `req.user`) τα βλέπεις αναλυτικά στο επόμενο μάθημα, Express με TypeScript.
+
 ## Το πρώτο API
 
 ```ts
@@ -23,23 +25,22 @@ app.get("/tasks", async (req, res) => {
   res.json({ data: tasks });
 });
 
-app.post("/tasks", async (req, res, next) => {
-  try {
-    const title = req.body.title;
-    if (typeof title !== "string" || title.trim().length < 2) {
-      return res.status(422).json({ error: "Title must be at least 2 characters" });
-    }
-    const task = await taskService.create({ title: title.trim() });
-    res.status(201).json({ data: task });   // 201 Created για νέο resource
-  } catch (error) {
-    next(error);   // προώθηση σε centralized error handler
+app.post("/tasks", async (req, res) => {
+  const title: unknown = req.body.title;   // ό,τι έστειλε ο client: ποτέ μην το εμπιστεύεσαι
+  if (typeof title !== "string" || title.trim().length < 2) {
+    return res.status(422).json({ error: "Title must be at least 2 characters" });
   }
+  const task = await taskService.create({ title: title.trim() });
+  res.status(201).json({ data: task });   // 201 Created για νέο resource
+  // Αν το service πετάξει, το Express 5 προωθεί το error στον centralized error handler
 });
 
 app.listen(3000);
 ```
 
 Το `express.json()` είναι middleware που κάνει parse το JSON body — χωρίς αυτό, το `req.body` είναι `undefined`. Κλασικό «γιατί δεν δουλεύει το POST μου» bug.
+
+Ο χειροκίνητος έλεγχος `typeof` εδώ είναι μόνο για να φανεί η ιδέα. Στην πράξη κάνεις validation με schema (Zod), όπως θα δεις στο μάθημα Validation & Security.
 
 ## req & res — τα βασικά
 
@@ -118,13 +119,9 @@ app.use("/tasks", tasksRouter);   // όλα τα routes με prefix /tasks
 Το route handler κρατά **μόνο** τα HTTP concerns: parsing, validation, status codes. Η δουλειά γίνεται στο service:
 
 ```ts
-app.post("/tasks", async (req, res, next) => {
-  try {
-    const task = await taskService.create(req.body);  // λογική στο service
-    res.status(201).json({ data: task });             // handler: μόνο HTTP
-  } catch (error) {
-    next(error);
-  }
+app.post("/tasks", validateBody(CreateTaskSchema), async (req, res) => {
+  const task = await taskService.create(req.body);  // λογική στο service
+  res.status(201).json({ data: task });             // handler: μόνο HTTP
 });
 ```
 
@@ -156,7 +153,7 @@ app.post("/tasks", async (req, res, next) => {
 
 «Walk me through handling a POST request in Express.»
 
-> First I register `express.json()` so the JSON body gets parsed — without it `req.body` is undefined, which is the classic beginner bug. In the handler I read params, query, and body off `req`, validate the input and return `422` with a clear message if it's bad, then delegate the actual work to a service so the handler only deals with HTTP concerns. On success I respond with the right status — `201` for a creation, returning the new resource — and `res.json` ends the request, so I only send one response. Any unexpected error I forward with `next(error)` to a centralized error handler instead of catching it inline everywhere. As the API grows I split routes into `express.Router` modules per resource.
+> First I register `express.json()` so the JSON body gets parsed — without it `req.body` is undefined, which is the classic beginner bug. In the handler I read params, query, and body off `req`, validate the input and return `422` with a clear message if it's bad, then delegate the actual work to a service so the handler only deals with HTTP concerns. On success I respond with the right status — `201` for a creation, returning the new resource — and `res.json` ends the request, so I only send one response. Unexpected errors go to a centralized error handler instead of being caught inline everywhere — in Express 5 a rejected promise from an async handler is forwarded there automatically, in Express 4 I'd call `next(error)`. As the API grows I split routes into `express.Router` modules per resource.
 
 <Flashcards
   title="Express fundamentals — interview drills"
