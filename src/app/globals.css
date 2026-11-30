@@ -70,3 +70,54 @@ figcaption[data-rehype-pretty-code-title] {
   border-color: var(--color-gray-800);
   background: var(--color-gray-900);
 }
+
+/* DevOps labs (/plan/labs) */
+details.lab {
+  margin: 0 0 0.75rem;
+  border: 1px solid var(--color-gray-200);
+  border-radius: 0.75rem;
+  background: white;
+  scroll-margin-top: 5rem;
+}
+.dark details.lab {
+  border-color: var(--color-gray-800);
+  background: var(--color-gray-900);
+}
+details.lab > summary {
+  cursor: pointer;
+  padding: 0.85rem 1.1rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+details.lab[open] > summary {
+  border-bottom: 1px solid var(--color-gray-200);
+  margin-bottom: 1rem;
+}
+.dark details.lab[open] > summary {
+  border-color: var(--color-gray-800);
+}
+details.lab > :not(summary) {
+  margin-left: 1.1rem;
+  margin-right: 1.1rem;
+}
+details.lab.flash {
+  box-shadow: 0 0 0 3px var(--color-amber-400);
+}
+.lab-where {
+  margin-left: 0.4rem;
+  white-space: nowrap;
+  border: 1px solid var(--color-gray-300);
+  border-radius: 0.35rem;
+  padding: 0 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-gray-500);
+}
+details.sol {
+  margin-bottom: 1.25rem;
+}
+details.sol > summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--color-blue-600);
+}

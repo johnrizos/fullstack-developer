@@ -1,0 +1,1159 @@
+import { OpenFromHash } from "./OpenFromHash";
+
+<OpenFromHash />
+
+# DevOps labs
+
+Ένα lab είναι 30 λεπτά δουλειάς στο terminal. Η λύση είναι κρυμμένη: την ανοίγεις μόνο αν κολλήσεις πάνω από 15–20 λεπτά. Κάθε lab τελειώνει με μία πρόταση στα αγγλικά για συνέντευξη (**Say it**).
+
+**Πού δουλεύεις:** Git Bash στον υπολογιστή σου για το Git · [Killercoda](https://killercoda.com/playgrounds) (δωρεάν Linux μέσα στον browser, θέλει login) για Linux, Docker, Nginx και Kubernetes · ένα δικό σου **private** repo στο GitHub για το CI.
+
+## Linux από το terminal
+
+> Άνοιξε το killercoda.com/playgrounds/scenario/ubuntu: σου δίνει ένα Linux μέσα στον browser για 1 ώρα. Τα L1–L4 δουλεύουν και στο Git Bash του υπολογιστή σου.
+
+<details id="lab-L1" className="lab">
+<summary><strong>L1</strong> Linux: φάκελοι, αρχεία, ακριβές περιεχόμενο <span className="lab-where">Killercoda ή Git Bash</span></summary>
+
+Φτιάξε τη δομή ενός project χωρίς ποντίκι: φάκελο `~/shop` με υποφακέλους `config` και `logs`. Γράψε το `config/app.env` με ακριβώς 2 γραμμές (`PORT=3000` και `NODE_ENV=production`). Κράτα αντίγραφο `app.env.bak`, μετονόμασέ το σε `app.env.old`, σβήσ' το.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+pwd                                  # πού είμαι
+mkdir -p ~/shop/config ~/shop/logs   # -p: φτιάχνει και τους ενδιάμεσους φακέλους
+cd ~/shop
+cat > config/app.env <<'EOF'
+PORT=3000
+NODE_ENV=production
+EOF
+cat config/app.env
+cp config/app.env config/app.env.bak
+mv config/app.env.bak config/app.env.old
+ls -la config
+rm config/app.env.old
+wc -l config/app.env                 # 2 γραμμές
+```
+
+</details>
+
+**Έλεγχος:** `wc -l config/app.env` τυπώνει 2 και στο `config/` υπάρχει μόνο το `app.env`.
+
+> **Say it:** “I'm comfortable in a Linux shell: I can create, move and edit files without a GUI.”
+
+</details>
+
+<details id="lab-L2" className="lab">
+<summary><strong>L2</strong> Linux: διαβάζω logs με grep, pipes, sort, uniq <span className="lab-where">Killercoda ή Git Bash</span></summary>
+
+Το API σου «πέφτει». Βρες από το log: (1) πόσα 500 έγιναν, (2) πόσα από κάθε status code, (3) ποιο path έβγαλε τα περισσότερα λάθη, (4) ποια ήταν η πρώτη ώρα που εμφανίστηκε 500.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+cd ~/shop
+cat > logs/access.log <<'EOF'
+2026-12-01T09:00:01 10.0.0.1 GET /api/products 200 12ms
+2026-12-01T09:00:03 10.0.0.2 POST /api/orders 201 40ms
+2026-12-01T09:01:10 10.0.0.1 GET /api/orders/7 500 3ms
+2026-12-01T09:01:12 10.0.0.3 GET /api/products 200 9ms
+2026-12-01T09:02:00 10.0.0.2 GET /api/orders/9 500 2ms
+2026-12-01T09:02:30 10.0.0.4 GET /api/users/1 404 5ms
+2026-12-01T09:03:00 10.0.0.1 GET /api/orders/7 500 4ms
+EOF
+grep ' 500 ' logs/access.log | wc -l                                       # (1) 3
+awk '{print $5}' logs/access.log | sort | uniq -c | sort -rn              # (2) 3 500, 2 200, 1 404, 1 201
+grep ' 500 ' logs/access.log | awk '{print $4}' | sort | uniq -c | sort -rn | head -1   # (3) /api/orders/7
+grep -m1 ' 500 ' logs/access.log | cut -d' ' -f1                          # (4) η πρώτη φορά
+tail -f logs/access.log      # «ζωντανά» logs (Ctrl+C για έξοδο)
+```
+
+</details>
+
+**Έλεγχος:** (1) 3 · (3) `2 /api/orders/7` · (4) `2026-12-01T09:01:10`.
+
+> **Say it:** “When something breaks, I start with the logs: I grep for the error, count it and find when it started.”
+
+</details>
+
+<details id="lab-L3" className="lab">
+<summary><strong>L3</strong> Linux: δικαιώματα + bash script <span className="lab-where">Killercoda ή Git Bash</span></summary>
+
+(1) Το `config/app.env` έχει secrets: μόνο εσύ να το διαβάζεις (600). (2) Γράψε `deploy.sh` που παίρνει ένα όρισμα (`dev` ή `prod`). Χωρίς όρισμα ή με άλλη λέξη: μήνυμα στο stderr και `exit 1`. Αλλιώς τυπώνει «Deploying to prod».
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+cd ~/shop
+chmod 600 config/app.env
+ls -l config/app.env          # -rw------- : r=read w=write x=execute, για owner / group / others
+cat > deploy.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+env="${1:-}"
+if [[ "$env" != "dev" && "$env" != "prod" ]]; then
+  echo "usage: ./deploy.sh dev|prod" >&2
+  exit 1
+fi
+echo "Deploying to $env"
+EOF
+chmod +x deploy.sh
+./deploy.sh prod; echo "exit code: $?"      # Deploying to prod / 0
+./deploy.sh; echo "exit code: $?"           # usage... / 1
+./deploy.sh test; echo "exit code: $?"      # usage... / 1
+```
+
+</details>
+
+**Έλεγχος:** τα exit codes είναι 0, 1, 1. (Στο Git Bash των Windows το `chmod 600` δεν φαίνεται πάντα· στο Killercoda ναι.)
+
+> **Say it:** “My scripts stop on the first error and return a non-zero exit code, so CI notices the failure.”
+
+</details>
+
+<details id="lab-L4" className="lab">
+<summary><strong>L4</strong> Linux: processes, ports, μεταβλητές περιβάλλοντος <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Το κλασικό: «Error: port 9000 already in use». Ξεκίνα έναν server στο παρασκήνιο, βρες ποιο process κρατά το port, σταμάτησέ το. Μετά δώσε το port με μεταβλητή περιβάλλοντος.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+cd ~/shop
+python3 -m http.server 9000 > logs/server.log 2>&1 &   # & = στο παρασκήνιο
+sleep 1
+curl -s -o /dev/null -w '%{http_code}\n' localhost:9000   # 200
+ss -tlnp | grep 9000          # ποιο process ακούει (pid=...)
+jobs                          # τα δικά σου processes στο παρασκήνιο
+kill %1                       # ή: kill <PID> , και kill -9 <PID> αν δεν φεύγει
+export PORT=9100              # ισχύει για αυτό το terminal και ό,τι ξεκινά από αυτό
+python3 -m http.server "$PORT" > /dev/null 2>&1 &
+sleep 1 && curl -s -o /dev/null -w '%{http_code}\n' "localhost:$PORT"
+kill %1
+env | grep PORT
+```
+
+</details>
+
+**Έλεγχος:** 200 και στις δύο κλήσεις, και μετά το `kill` το `ss -tlnp | grep 9000` δεν δείχνει τίποτα.
+
+> **Say it:** “If a port is busy, I find the process with ss or lsof and stop it, or I run the app on another PORT.”
+
+</details>
+
+<details id="lab-L5" className="lab">
+<summary><strong>L5</strong> Linux: πακέτα, services, logs <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Εγκατάστησε το nginx, δες ότι τρέχει ως service, άλλαξε την αρχική σελίδα, δες τα logs του. Μετά χάλασε επίτηδες το config και δες πώς το πιάνει το `nginx -t` πριν κάνεις reload.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+sudo apt-get update && sudo apt-get install -y nginx
+systemctl status nginx --no-pager          # active (running)
+echo '<h1>Hello from my server</h1>' | sudo tee /var/www/html/index.html
+curl -s localhost
+sudo systemctl enable nginx                # να ξεκινά μόνο του μετά από reboot
+sudo journalctl -u nginx -n 20 --no-pager  # τα logs του service
+sudo tail -n 5 /var/log/nginx/access.log
+echo 'oops' | sudo tee -a /etc/nginx/nginx.conf
+sudo nginx -t                              # σφάλμα: το βλέπεις ΠΡΙΝ ρίξεις το site
+sudo sed -i '$d' /etc/nginx/nginx.conf     # σβήσε την τελευταία γραμμή
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+</details>
+
+**Έλεγχος:** το `curl -s localhost` δείχνει το δικό σου h1 και το τελευταίο `nginx -t` λέει «syntax is ok».
+
+> **Say it:** “I always run nginx -t before a reload, so a typo in the config never takes the site down.”
+
+</details>
+
+<details id="lab-L6" className="lab">
+<summary><strong>L6</strong> Μέρα project: στήσε έναν server από το μηδέν, 30’ <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Χωρίς να κοιτάξεις τα L1–L5: φάκελος `/opt/site` με `index.html`, nginx που τη σερβίρει, script `check.sh` που κάνει `curl` και βγάζει exit 1 αν η απάντηση δεν είναι 200, και μία γραμμή που μετράει τα requests στο `/var/log/nginx/access.log`. Γράψε τον χρόνο σου.
+
+</details>
+
+## Git όπως σε ομάδα
+
+<details id="lab-G1" className="lab">
+<summary><strong>G1</strong> Git: init, commit, diff, .gitignore <span className="lab-where">Git Bash</span></summary>
+
+Φτιάξε repo `~/git-lab` με ένα `app.js` και ένα `.env`. Το `.env` δεν πρέπει να μπει ποτέ στο git. Κάνε 2 commits, δες το `diff` μιας αλλαγής και ακύρωσέ την με `restore`.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+mkdir ~/git-lab && cd ~/git-lab
+git init -b main
+echo 'console.log("v1")' > app.js
+echo 'SECRET=123' > .env
+printf '.env\nnode_modules/\n' > .gitignore
+git status                       # το .env ΔΕΝ φαίνεται
+git add .
+git commit -m "feat: first version"
+echo 'console.log("v2")' > app.js
+git commit -am "feat: v2"
+echo 'console.log("oops")' > app.js
+git diff                         # τι άλλαξε και δεν έχει γίνει commit
+git restore app.js               # πέτα την αλλαγή
+git log --oneline
+```
+
+</details>
+
+**Έλεγχος:** `git ls-files` δείχνει μόνο `.gitignore` και `app.js`. Το `git log --oneline` δείχνει 2 commits.
+
+> **Say it:** “I never commit secrets: .env is in .gitignore and the real values live in the CI secrets.”
+
+</details>
+
+<details id="lab-G2" className="lab">
+<summary><strong>G2</strong> Git: branches και merge <span className="lab-where">Git Bash</span></summary>
+
+Στο `~/git-lab`: φτιάξε branch `feature/login`, κάνε ένα commit, γύρνα στο main και κάνε merge (fast-forward). Μετά φτιάξε δεύτερο branch, κάνε commits ΚΑΙ στο main ΚΑΙ στο branch, και κάνε merge: τώρα βγαίνει merge commit. Δες το γράφημα.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+cd ~/git-lab
+git switch -c feature/login
+echo 'export const login = () => true' > login.js
+git add login.js && git commit -m "feat: login"
+git switch main
+git merge feature/login          # Fast-forward
+git branch -d feature/login
+
+git switch -c feature/logout
+echo 'export const logout = () => true' > logout.js
+git add logout.js && git commit -m "feat: logout"
+git switch main
+echo '# Git lab' > README.md
+git add README.md && git commit -m "docs: readme"
+git merge feature/logout -m "merge feature/logout"   # merge commit
+git log --oneline --graph --all
+```
+
+</details>
+
+**Έλεγχος:** στο `git log --oneline --graph` φαίνεται μια διχάλα που ενώνεται στο «merge feature/logout».
+
+> **Say it:** “I work on short-lived feature branches and merge into main through a pull request.”
+
+</details>
+
+<details id="lab-G3" className="lab">
+<summary><strong>G3</strong> Git: merge conflict <span className="lab-where">Git Bash</span></summary>
+
+Άλλαξε την ΙΔΙΑ γραμμή του `app.js` σε ένα branch και στο main. Κάνε merge, διάβασε τα σημάδια `<<<<<<<` `=======` `>>>>>>>`, κράτα τη σωστή εκδοχή και ολοκλήρωσε το merge.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+cd ~/git-lab
+git switch -c feature/text
+echo 'console.log("from feature")' > app.js
+git commit -am "feat: text from feature"
+git switch main
+echo 'console.log("from main")' > app.js
+git commit -am "fix: text from main"
+git merge feature/text           # CONFLICT (content): Merge conflict in app.js
+cat app.js                       # δες τα δύο κομμάτια
+echo 'console.log("from main and feature")' > app.js   # στη δουλειά: διορθώνεις στον editor
+git add app.js
+git commit -m "merge feature/text"
+```
+
+</details>
+
+**Έλεγχος:** `git status` καθαρό και `grep -c '<<<<' app.js` τυπώνει 0.
+
+> **Say it:** “When I get a conflict, I read both sides, keep the right code, run the tests, and only then commit.”
+
+</details>
+
+<details id="lab-G4" className="lab">
+<summary><strong>G4</strong> Git: διορθώνω λάθη (amend, revert, reset, stash) <span className="lab-where">Git Bash</span></summary>
+
+Τέσσερα λάθη της καθημερινότητας: (1) λάθος μήνυμα στο τελευταίο commit, (2) κακό commit που έχει ήδη γίνει push: το αναιρείς με ΝΕΟ commit, (3) commit που ήθελες να μην είχες κάνει ακόμα, (4) θες να αλλάξεις branch με μισή δουλειά.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+cd ~/git-lab
+echo 'a' > notes.txt && git add notes.txt && git commit -m "fix: tpyo"
+git commit --amend -m "docs: notes"      # (1) μόνο αν ΔΕΝ έχει γίνει push
+
+echo 'bug' > bug.js && git add bug.js && git commit -m "feat: buggy"
+git revert --no-edit HEAD                # (2) νέο commit «Revert ...», ασφαλές για κοινό branch
+
+echo 'wip' > wip.js && git add wip.js && git commit -m "wip"
+git reset --soft HEAD~1                  # (3) το commit φεύγει, οι αλλαγές μένουν staged
+git status
+
+git stash                                # (4) κρύψε τη μισή δουλειά
+git status                               # καθαρό
+git stash pop                            # φέρ' την πίσω
+git reflog | head -5                     # το «ιστορικό των κινήσεων»: σώζει χαμένα commits
+git rm -q --cached wip.js && rm wip.js   # καθάρισμα πριν το G5
+```
+
+</details>
+
+**Έλεγχος:** το `git log --oneline` έχει ένα commit «Revert "feat: buggy"» και ΔΕΝ έχει «wip».
+
+> **Say it:** “On a shared branch I use git revert, not reset, so I don't rewrite history that others already pulled.”
+
+</details>
+
+<details id="lab-G5" className="lab">
+<summary><strong>G5</strong> Git: remote, push, pull --rebase, tags <span className="lab-where">Git Bash</span></summary>
+
+Φτιάχνεις ένα «GitHub» μέσα στον υπολογιστή σου (bare repo) και έναν «συνάδελφο» (δεύτερο clone). Ο συνάδελφος κάνει push πρώτος, το δικό σου push απορρίπτεται, το λύνεις με `pull --rebase`. Στο τέλος βάζεις tag έκδοσης.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+cd ~ && git init --bare -b main origin.git
+cd ~/git-lab
+git remote add origin ~/origin.git
+git push -u origin main
+
+cd ~ && git clone origin.git teammate && cd teammate
+echo 'from teammate' > teammate.txt
+git add . && git commit -m "feat: teammate change" && git push
+
+cd ~/git-lab
+echo 'from me' > me.txt
+git add . && git commit -m "feat: my change"
+git push                         # rejected (fetch first)
+git pull --rebase                # βάζει το δικό σου commit ΠΑΝΩ στου συναδέλφου
+git push
+git log --oneline --graph        # ευθεία γραμμή, χωρίς merge commit
+
+git tag -a v1.0.0 -m "first release"
+git push origin v1.0.0
+```
+
+</details>
+
+**Έλεγχος:** `git log origin/main --oneline` έχει και τα δύο commits και `git ls-remote --tags origin` δείχνει το v1.0.0.
+
+> **Say it:** “Before I push, I pull with rebase, so the history stays linear and easy to read.”
+
+</details>
+
+<details id="lab-G6" className="lab">
+<summary><strong>G6</strong> Πρόβα: Git σενάριο 30’ <span className="lab-where">Git Bash</span></summary>
+
+Από το μηδέν, σε νέο φάκελο `~/git-exam`, χωρίς να κοιτάξεις τα G1–G5:
+
+1. repo με main, `.gitignore` για `.env` και `node_modules/`
+2. branch `feature/api` με 2 commits
+3. ένα conflict με το main και επίλυσή του
+4. bare origin, push, tag `v0.1.0`
+5. ένα κακό commit που αναιρείς με revert
+
+**Έλεγχος:** `git log --oneline --graph --all` και `git ls-remote origin`. Γράψε τον χρόνο σου.
+
+</details>
+
+## Docker
+
+> Όλα στο Killercoda Ubuntu: εκεί υπάρχει Docker. Αν λείπει το `docker compose`: `sudo apt-get update && sudo apt-get install -y docker-compose-v2`. Στον υπολογιστή σου το Docker Desktop δεν ξεκινά χωρίς WSL.
+
+<details id="lab-D1" className="lab">
+<summary><strong>D1</strong> Docker: run, ps, logs, exec <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Οι βασικές εντολές του Docker, μέχρι να βγαίνουν χωρίς σκέψη. Διάβασε πρώτα στο βιβλίο το κεφ. 6.4 (Docker & CI).
+
+<details className="sol">
+<summary>Εντολές</summary>
+
+```bash
+docker run -d -p 8080:80 --name web nginx:alpine   # -d στο παρασκήνιο, -p host:container
+curl -s localhost:8080 | head -5
+docker ps                        # τι τρέχει
+docker logs web                  # τα logs του container
+docker exec -it web sh           # μπες μέσα (exit για έξοδο)
+docker stop web && docker rm web
+docker images
+docker system df                 # πόσο χώρο πιάνουν
+```
+
+</details>
+
+> **Say it:** “An image is the recipe; a container is a running copy of it.”
+
+</details>
+
+<details id="lab-D2" className="lab">
+<summary><strong>D2</strong> Dockerfile για FastAPI <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Σε φάκελο `~/api`: ένα FastAPI με `GET /health` → `{"status": "ok"}`, ένα `requirements.txt` και ένα Dockerfile. Build, run στο 8000, `curl`.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+mkdir -p ~/api && cd ~/api
+cat > main.py <<'EOF'
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+EOF
+printf 'fastapi\nuvicorn\n' > requirements.txt
+cat > Dockerfile <<'EOF'
+FROM python:3.12-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+EXPOSE 8000
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+EOF
+docker build -t notes-api .
+docker run -d -p 8000:8000 --name api notes-api
+curl -s localhost:8000/health
+```
+
+</details>
+
+**Έλεγχος:** το curl τυπώνει `{"status":"ok"}`. Συχνό λάθος: χωρίς `--host 0.0.0.0` το uvicorn ακούει μόνο μέσα στο container και το curl αποτυγχάνει.
+
+> **Say it:** “I copy requirements.txt before the code, so Docker caches the install layer and rebuilds are fast.”
+
+</details>
+
+<details id="lab-D3" className="lab">
+<summary><strong>D3</strong> Dockerfile για Express + .dockerignore <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Σε φάκελο `~/node-api`: Express με `GET /health`. Το `package-lock.json` το φτιάχνεις μέσα από container Node (δεν χρειάζεται Node στο μηχάνημα). Dockerfile με `npm ci`, χρήστη `node` και `.dockerignore`.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```js
+mkdir -p ~/node-api && cd ~/node-api
+cat > package.json <<'EOF'
+{ "name": "node-api", "version": "1.0.0", "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "express": "^4.21.2" } }
+EOF
+cat > server.js <<'EOF'
+const express = require('express');
+const app = express();
+app.get('/health', (req, res) => res.json({ status: 'ok' }));
+const port = Number(process.env.PORT || 3000);
+app.listen(port, () => console.log('listening on ' + port));
+EOF
+docker run --rm -v "$PWD":/app -w /app node:22-alpine npm install   # φτιάχνει το package-lock.json
+printf 'node_modules\n.env\n.git\n' > .dockerignore
+cat > Dockerfile <<'EOF'
+FROM node:22-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY . .
+ENV NODE_ENV=production
+USER node
+EXPOSE 3000
+CMD ["node", "server.js"]
+EOF
+docker build -t node-api .
+docker run -d -p 3000:3000 --name napi node-api
+curl -s localhost:3000/health
+```
+
+</details>
+
+**Έλεγχος:** `{"status":"ok"}` και `docker exec napi whoami` → `node` (όχι root).
+
+> **Say it:** “.dockerignore keeps node_modules and secrets out of the image, and the app runs as a non-root user.”
+
+</details>
+
+<details id="lab-D4" className="lab">
+<summary><strong>D4</strong> Multi-stage: React build σε Nginx <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Ένα React + TS (Vite) που χτίζεται σε image Node και σερβίρεται από μικρό image Nginx. Το τελικό image δεν έχει Node ούτε `node_modules`.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+cd ~ && docker run --rm -it -v "$PWD":/w -w /w node:22-alpine sh -c "npm create vite@latest web -- --template react-ts && cd web && npm install"
+cd ~/web
+printf 'node_modules\ndist\n' > .dockerignore
+cat > Dockerfile <<'EOF'
+FROM node:22-alpine AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM nginx:alpine
+COPY --from=build /app/dist /usr/share/nginx/html
+EXPOSE 80
+EOF
+docker build -t web .
+docker run -d -p 8081:80 --name web web
+curl -s localhost:8081 | grep -o '<title>.*</title>'
+docker images | grep -E '^(web|node) '     # σύγκρινε τα μεγέθη
+```
+
+</details>
+
+**Έλεγχος:** το curl δείχνει τον τίτλο της σελίδας και το image `web` είναι πολύ μικρότερο από το `node:22-alpine`. Αν το `npm create` κάνει ερωτήσεις, απάντα με Enter.
+
+> **Say it:** “A multi-stage build compiles React with Node and ships only the static files in a small Nginx image.”
+
+</details>
+
+<details id="lab-D5" className="lab">
+<summary><strong>D5</strong> Docker Compose: API + Postgres <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Βάλε το API του D2 και μια Postgres σε ένα `compose.yaml`. Η βάση κρατά τα δεδομένα σε volume, το API ξεκινά μόνο όταν η βάση είναι healthy και τη βρίσκει με το όνομα `db`.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+mkdir -p ~/stack && cp -r ~/api ~/stack/api && cd ~/stack
+cat > compose.yaml <<'EOF'
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: notes
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d notes"]
+      interval: 5s
+      retries: 10
+  api:
+    build: ./api
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://app:app@db:5432/notes
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  dbdata:
+EOF
+docker compose up -d --build
+docker compose ps
+docker compose logs api
+docker compose exec db psql -U app -d notes -c 'select 1;'
+docker compose exec api env | grep DATABASE_URL
+docker compose down          # σβήνει containers, ΚΡΑΤΑ το volume
+docker compose down -v       # σβήνει και τα δεδομένα
+```
+
+</details>
+
+**Έλεγχος:** `docker compose ps` δείχνει το db «healthy» και το `curl localhost:8000/health` απαντά.
+
+> **Say it:** “Inside Compose, services reach each other by service name, so the API connects to db:5432, not localhost.”
+
+</details>
+
+<details id="lab-D6" className="lab">
+<summary><strong>D6</strong> Πρόβα: containerize ένα API με βάση, 30’ <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Από το μηδέν, χωρίς τα D2–D5: Dockerfile για το Express API του D3 + `compose.yaml` με Postgres, healthcheck, volume και `DATABASE_URL`. Στο τέλος `curl /health` και `docker compose down -v`.
+
+</details>
+
+## CI/CD με GitHub Actions
+
+> Φτιάξε μόνος σου ένα **private** repo `devops-practice` στο GitHub. Εκεί κάνεις push και βλέπεις την καρτέλα Actions. Τα `@vN` των actions άλλαξέ τα αν το GitHub δείξει warning για παλιά έκδοση. Το `checkout@v7` δουλεύει ήδη στο utm-tracker σου.
+
+<details id="lab-A1" className="lab">
+<summary><strong>A1</strong> Actions: η ανατομία ενός workflow <span className="lab-where">GitHub + VS Code</span></summary>
+
+1) Διάβασε το δικό σου `CV\projects\utm-tracker\.github\workflows\ci.yml` και εξήγησε φωναχτά: `on`, τα 3 jobs, `needs`, `matrix`, `services: postgres`, το smoke test. 2) Στο `devops-practice` βάλε το πιο μικρό workflow, κάνε push και δες το να τρέχει.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```yaml
+# .github/workflows/hello.yml
+name: hello
+on:
+  push:
+  workflow_dispatch:        # κουμπί «Run workflow» στο Actions
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo "Branch ${{ github.ref_name }}, commit ${{ github.sha }}"
+      - run: ls -la
+```
+
+</details>
+
+**Έλεγχος:** πράσινο ✓ στην καρτέλα Actions και το echo φαίνεται στο log του step.
+
+> **Say it:** “A workflow has triggers, jobs and steps; every job runs on a fresh virtual machine.”
+
+</details>
+
+<details id="lab-A2" className="lab">
+<summary><strong>A2</strong> CI για Node: tests σε 2 εκδόσεις <span className="lab-where">GitHub</span></summary>
+
+Βάλε στο repo το Express του D3, χωρισμένο σε `app.js` (το app) και `server.js` (το listen), και ένα test με τον test runner του Node. Το workflow τρέχει σε κάθε push και pull request, σε Node 20 και 22.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```yaml
+// app.js
+const express = require('express');
+const app = express();
+app.get('/health', (req, res) => res.json({ status: 'ok' }));
+module.exports = app;
+
+// server.js
+const app = require('./app');
+app.listen(Number(process.env.PORT || 3000));
+
+// test/health.test.js
+const test = require('node:test');
+const assert = require('node:assert');
+const app = require('../app');
+test('GET /health', async () => {
+  const server = app.listen(0);
+  const { port } = server.address();
+  const res = await fetch(`http://localhost:${port}/health`);
+  assert.strictEqual(res.status, 200);
+  assert.deepStrictEqual(await res.json(), { status: 'ok' });
+  server.close();
+});
+
+// package.json → "scripts": { "test": "node --test" }
+
+# .github/workflows/node-ci.yml
+name: node-ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+```
+
+</details>
+
+**Έλεγχος:** 2 πράσινα jobs (20 και 22). Χάλασε επίτηδες το test, κάνε push, δες το κόκκινο, φτιάξ' το.
+
+> **Say it:** “Every pull request runs the tests on Node 20 and 22, and it can't be merged while they're red.”
+
+</details>
+
+<details id="lab-A3" className="lab">
+<summary><strong>A3</strong> CI για Python με αληθινή Postgres <span className="lab-where">GitHub</span></summary>
+
+Βάλε στο repo το FastAPI σου (π.χ. το Notes API της εβδ. 3) με pytest. Το job ξεκινά Postgres ως service container και δίνει `DATABASE_URL` στα tests.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```yaml
+# .github/workflows/python-ci.yml
+name: python-ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U test" --health-interval 2s --health-retries 15
+    env:
+      DATABASE_URL: postgresql://test:test@localhost:5432/test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: pytest -q
+```
+
+</details>
+
+**Έλεγχος:** πράσινο. Πρόσεξε: στο CI η βάση είναι στο `localhost` (ports), ενώ στο Compose ήταν `db`.
+
+> **Say it:** “In CI I start a real Postgres as a service container, so the tests hit a real database, not a mock.”
+
+</details>
+
+<details id="lab-A4" className="lab">
+<summary><strong>A4</strong> Build και push Docker image + secrets <span className="lab-where">GitHub</span></summary>
+
+Μετά τα tests, ένα job χτίζει το image και το ανεβάζει στο GitHub Container Registry, με tag το SHA του commit. Πρόσθεσε και ένα secret `MY_API_KEY` (Settings → Secrets and variables → Actions) και διάβασέ το χωρίς να το τυπώσεις.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```yaml
+  image:
+    needs: test                      # μόνο αν πέρασαν τα tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          push: true
+          tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+      - name: Use a secret
+        env:
+          API_KEY: ${{ secrets.MY_API_KEY }}
+        run: test -n "$API_KEY" && echo "secret is set"   # ποτέ echo "$API_KEY"
+```
+
+</details>
+
+**Έλεγχος:** στο προφίλ σου → Packages φαίνεται το image με tag ένα μεγάλο SHA. Αν προσπαθήσεις να τυπώσεις το secret, το log δείχνει `***`.
+
+> **Say it:** “After the tests pass, CI builds the Docker image and pushes it to the registry, tagged with the commit SHA.”
+
+</details>
+
+<details id="lab-A5" className="lab">
+<summary><strong>A5</strong> CD: deploy job, environments, rollback <span className="lab-where">GitHub</span></summary>
+
+Πρόσθεσε job `deploy` που τρέχει μόνο στο main, μετά το image, στο environment `production`. Στο Settings → Environments βάλε «Required reviewers» = εσύ, για να ζητά έγκριση. Το deploy εδώ είναι ένα echo: σε αληθινή δουλειά θα έλεγε στο Azure Container Apps ή στο Cloud Run να τρέξει το νέο image.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```yaml
+  deploy:
+    needs: image
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production          # περιμένει έγκριση
+    steps:
+      - run: echo "deploy ghcr.io/${{ github.repository }}:${{ github.sha }}"
+```
+
+Και στο Settings → Branches: branch protection στο main με «Require status checks to pass» και «Require a pull request».
+
+</details>
+
+**Έλεγχος:** μετά από push στο main το deploy κάθεται σε «Waiting for review» μέχρι να πατήσεις Approve.
+
+> **Say it:** “We deploy the exact image that passed the tests; a rollback is just deploying the previous SHA. I've set this up in practice, not yet on Azure in production.”
+
+</details>
+
+<details id="lab-A6" className="lab">
+<summary><strong>A6</strong> Πρόβα: CI yml από το μηδέν, 20’ <span className="lab-where">VS Code</span></summary>
+
+Χωρίς να κοιτάξεις: ένα workflow με test job (Node ή Python, με Postgres service) και ένα image job με `needs`. Μετά σύγκρινε με τα A2–A4 και γράψε τι ξέχασες.
+
+</details>
+
+## Η εφαρμογή σε παραγωγή
+
+<details id="lab-P1" className="lab">
+<summary><strong>P1</strong> Nginx: React + reverse proxy για /api <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Το Nginx σερβίρει τα στατικά αρχεία του React και στέλνει ό,τι αρχίζει με `/api/` στο backend (το container του D2 στο 8000). Κάθε άλλο path γυρνά το `index.html` (SPA fallback).
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+sudo apt-get update && sudo apt-get install -y nginx
+docker run -d -p 8000:8000 --name api notes-api      # από το D2 (ξανακάνε build αν χρειάζεται)
+sudo mkdir -p /var/www/app
+echo '<h1>My React build</h1>' | sudo tee /var/www/app/index.html
+sudo tee /etc/nginx/sites-available/app > /dev/null <<'EOF'
+server {
+    listen 80;
+    root /var/www/app;
+    index index.html;
+
+    location / {
+        try_files $uri /index.html;
+    }
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}
+EOF
+sudo ln -sf /etc/nginx/sites-available/app /etc/nginx/sites-enabled/app
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo nginx -t && sudo systemctl reload nginx
+curl -s localhost/api/health        # → {"status":"ok"}  (το /api/ κόβεται λόγω του / στο τέλος)
+curl -s localhost/some/react/route  # → το index.html
+```
+
+</details>
+
+**Έλεγχος:** οι δύο curl όπως στα σχόλια.
+
+> **Say it:** “Nginx serves the React build and forwards /api to the backend, so the browser sees one origin and I don't need CORS.”
+
+</details>
+
+<details id="lab-P2" className="lab">
+<summary><strong>P2</strong> Config και secrets από το περιβάλλον <span className="lab-where">Git Bash</span></summary>
+
+Κανόνας 12-factor: ίδιος κώδικας και ίδιο image παντού, μόνο οι μεταβλητές περιβάλλοντος αλλάζουν. Γράψε ρυθμίσεις που (α) σταματούν αμέσως αν λείπει κάτι υποχρεωτικό, (β) έχουν default για τα προαιρετικά. Μία φορά σε Python, μία σε Node.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```js
+mkdir -p ~/config-lab && cd ~/config-lab
+cat > config.py <<'EOF'
+import os
+
+class Settings:
+    def __init__(self) -> None:
+        self.database_url = os.environ["DATABASE_URL"]          # υποχρεωτικό: KeyError αν λείπει
+        self.debug = os.getenv("DEBUG", "false").lower() == "true"
+        self.port = int(os.getenv("PORT", "8000"))
+EOF
+cat > config.js <<'EOF'
+function required(name) {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing env var ${name}`);
+  return value;
+}
+module.exports = {
+  databaseUrl: required('DATABASE_URL'),
+  port: Number(process.env.PORT ?? 3000),
+};
+EOF
+printf 'DATABASE_URL=postgresql://user:pass@localhost:5432/app\nPORT=3000\n' > .env.example   # μπαίνει στο git
+python -c "from config import Settings; Settings()"                   # KeyError: 'DATABASE_URL'
+DATABASE_URL=sqlite:///x.db DEBUG=true python -c "from config import Settings; s = Settings(); print(s.debug, s.port)"
+node -e "require('./config')"                                          # Error: Missing env var DATABASE_URL
+DATABASE_URL=x PORT=4000 node -e "console.log(require('./config').port)"
+```
+
+</details>
+
+**Έλεγχος:** χωρίς `DATABASE_URL` και τα δύο σκάνε αμέσως. Με αυτό τυπώνουν `True 8000` και `4000`.
+
+> **Say it:** “The same image runs in every environment; only environment variables change. Secrets come from the CI secrets or a vault like Azure Key Vault, never from Git.”
+
+</details>
+
+<details id="lab-P3" className="lab">
+<summary><strong>P3</strong> Health checks, logs, monitoring <span className="lab-where">Killercoda ή Git Bash</span></summary>
+
+Πρόσθεσε στο Express του D3: (1) middleware που γράφει μία γραμμή JSON για κάθε request (method, path, status, ms), (2) `/health` (ζω) και `/ready` (μπορώ να εξυπηρετήσω, π.χ. η βάση απαντά).
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```js
+app.use((req, res, next) => {
+  const start = Date.now();
+  res.on('finish', () => {
+    console.log(JSON.stringify({
+      method: req.method, path: req.path, status: res.statusCode, ms: Date.now() - start,
+    }));
+  });
+  next();
+});
+
+app.get('/health', (req, res) => res.json({ status: 'ok' }));
+app.get('/ready', async (req, res) => {
+  try {
+    // await db.query('select 1');
+    res.json({ ready: true });
+  } catch {
+    res.status(503).json({ ready: false });
+  }
+});
+```
+
+Μετά: `docker logs -f napi` ενώ κάνεις `curl`. Οι λέξεις που θα ακούσεις: logs, metrics, traces, alerts, Azure Monitor / Application Insights, Grafana, Sentry.
+
+</details>
+
+**Έλεγχος:** κάθε curl βγάζει μία γραμμή JSON στα logs.
+
+> **Say it:** “Every request writes one JSON log line, and the load balancer uses /health to know the app is alive.”
+
+</details>
+
+<details id="lab-P4" className="lab">
+<summary><strong>P4</strong> HTTP από το terminal: curl, DNS, HTTPS <span className="lab-where">Git Bash</span></summary>
+
+Ελέγχεις ένα API χωρίς browser και χωρίς Postman: headers, status, POST με JSON, DNS.
+
+<details className="sol">
+<summary>Εντολές</summary>
+
+```bash
+curl -i "https://jsonplaceholder.typicode.com/posts?userId=1" | head -15   # status + headers
+curl -s "https://jsonplaceholder.typicode.com/posts?userId=1" | python -m json.tool | head -20
+curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://github.com
+curl -s -X POST https://httpbin.org/post -H 'Content-Type: application/json' -d '{"title":"hi"}'
+nslookup github.com          # DNS: όνομα → IP
+curl -vI https://github.com 2>&1 | grep -iE 'subject|expire|HTTP/'   # το πιστοποιητικό TLS
+```
+
+</details>
+
+> **Say it:** “HTTPS usually ends at the load balancer or Nginx; behind it the app speaks plain HTTP on a private network.”
+
+</details>
+
+<details id="lab-P5" className="lab">
+<summary><strong>P5</strong> Cloud χάρτης + Terraform τοπικά <span className="lab-where">διάβασμα + Killercoda</span></summary>
+
+Μάθε τον πίνακα: οι αγγελίες γράφουν συχνά «Azure ή AWS ή GCP», και είναι τα ίδια πράγματα με άλλο όνομα. Το Terraform το δοκιμάζεις στο T1.
+
+| Χρειάζομαι | Azure | GCP | AWS |
+|---|---|---|---|
+| να τρέξω container | Container Apps | Cloud Run | ECS / App Runner |
+| web app χωρίς container | App Service | App Engine | Elastic Beanstalk |
+| managed Postgres | Azure Database for PostgreSQL | Cloud SQL | RDS |
+| στατικό React | Static Web Apps | Firebase Hosting | S3 + CloudFront |
+| images | Container Registry (ACR) | Artifact Registry | ECR |
+| secrets | Key Vault | Secret Manager | Secrets Manager |
+| CI/CD | Azure DevOps Pipelines | Cloud Build | CodePipeline |
+| Kubernetes | AKS | GKE | EKS |
+
+> **Say it:** “Infrastructure as code means the cloud setup lives in Git as Terraform or Bicep, is reviewed in a PR and applied by the pipeline, not by clicks in the portal.”
+
+</details>
+
+<details id="lab-P6" className="lab">
+<summary><strong>P6</strong> Πρόβα: Dockerfile + compose + nginx, 30’ <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Από το μηδέν: Dockerfile για FastAPI, `compose.yaml` με Postgres, και Nginx config που στέλνει `/api/` στο API. Μετά εξήγησε φωναχτά στα αγγλικά τι κάνει κάθε αρχείο (2').
+
+</details>
+
+## Kubernetes, Terraform, ταχύτητα
+
+<details id="lab-K1" className="lab">
+<summary><strong>K1</strong> Kubernetes: pods, deployments, services <span className="lab-where">Killercoda Kubernetes</span></summary>
+
+Στο killercoda.com/playgrounds/scenario/kubernetes. Φτιάξε ένα deployment με 2 αντίγραφα, δώσ' του service, σβήσε ένα pod και δες το να ξαναγεννιέται, κάνε scale.
+
+<details className="sol">
+<summary>Εντολές</summary>
+
+```bash
+kubectl get nodes
+kubectl create deployment web --image=nginx:alpine --replicas=2
+kubectl get pods -o wide
+kubectl expose deployment web --port=80 --type=NodePort
+kubectl get svc web
+kubectl delete pod -l app=web --wait=false   # σβήσε τα pods...
+kubectl get pods                              # ...και δες καινούρια να έρχονται
+kubectl scale deployment web --replicas=3
+kubectl logs deploy/web
+kubectl describe pod -l app=web | tail -20   # Events: γιατί δεν ξεκινά ένα pod
+```
+
+</details>
+
+> **Say it:** “A Deployment keeps N copies of my pod running; a Service gives them one stable address.”
+
+</details>
+
+<details id="lab-K2" className="lab">
+<summary><strong>K2</strong> Kubernetes: YAML, apply, rollout, undo <span className="lab-where">Killercoda Kubernetes</span></summary>
+
+Το ίδιο με το K1, αλλά δηλωτικά σε αρχείο, με readiness probe. Μετά αλλάζεις image (rollout) και γυρνάς πίσω (undo).
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+kubectl delete deployment web --ignore-not-found; kubectl delete svc web --ignore-not-found
+cat > web.yaml <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.27-alpine
+          ports:
+            - containerPort: 80
+          env:
+            - name: APP_ENV
+              value: production
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector:
+    app: web
+  ports:
+    - port: 80
+      targetPort: 80
+EOF
+kubectl apply -f web.yaml
+kubectl rollout status deployment/web
+kubectl set image deployment/web web=nginx:1.28-alpine
+kubectl rollout status deployment/web
+kubectl rollout history deployment/web
+kubectl rollout undo deployment/web
+kubectl port-forward svc/web 8080:80 &   # μετά: curl localhost:8080
+```
+
+</details>
+
+> **Say it:** “kubectl apply makes the cluster match my YAML; a rollout replaces pods one by one, and rollout undo takes me back.”
+
+</details>
+
+<details id="lab-T1" className="lab">
+<summary><strong>T1</strong> Terraform: variables, outputs, plan <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Πρώτα εγκατάσταση (μία φορά): `sudo snap install terraform --classic`. Αν δεν δουλέψει, οδηγίες στο developer.hashicorp.com/terraform/install (Linux → Ubuntu). Ένα αρχείο ρυθμίσεων ανά περιβάλλον, με μεταβλητή `env` και output. Δες τι λέει το `plan` όταν αλλάζεις το `env`.
+
+<details className="sol">
+<summary>Λύση</summary>
+
+```bash
+mkdir -p ~/tf && cd ~/tf
+cat > main.tf <<'EOF'
+terraform {
+  required_providers {
+    local = {
+      source = "hashicorp/local"
+    }
+  }
+}
+
+variable "env" {
+  type    = string
+  default = "dev"
+}
+
+resource "local_file" "config" {
+  filename = "${path.module}/config-${var.env}.txt"
+  content  = "environment=${var.env}\n"
+}
+
+output "file" {
+  value = local_file.config.filename
+}
+EOF
+terraform init
+terraform plan                       # 1 to add
+terraform apply -auto-approve
+terraform apply -auto-approve        # No changes
+terraform plan -var env=prod         # 1 to add, 1 to destroy (άλλο όνομα αρχείου)
+terraform output
+terraform destroy -auto-approve
+```
+
+</details>
+
+> **Say it:** “terraform plan shows what will change before apply, and the state file remembers what Terraform created.”
+
+</details>
+
+<details id="lab-R1" className="lab">
+<summary><strong>R1</strong> Ταχύτητα: Linux L1–L5 με χρονόμετρο <span className="lab-where">Killercoda Ubuntu</span></summary>
+
+Τα L1–L5 από το μηδέν, σε νέο Killercoda, χωρίς να ανοίξεις τις λύσεις. Γράψε τον χρόνο σου και σύγκρινε με την εβδομάδα 1.
+
+</details>
+
+<details id="lab-R2" className="lab">
+<summary><strong>R2</strong> Συνέντευξη: εξήγησε το pipeline σου <span className="lab-where">φωναχτά</span></summary>
+
+Η ερώτηση: *“Walk me through how your code gets from your laptop to production.”* Πες τη 3 φορές με χρονόμετρο (στόχος 90''). Μετά πες τη με το utm-tracker ως παράδειγμα (CI με ruff, mypy, pytest σε SQLite και Postgres, Docker Compose smoke test).
+
+<details className="sol">
+<summary>Υπόδειγμα EN + ΕΛ</summary>
+
+“I create a short feature branch and commit small changes. I open a pull request. CI runs lint and the tests, with a real Postgres as a service. A teammate reviews it, and main is protected, so it can't merge while the checks are red. When it merges, CI builds a Docker image tagged with the commit SHA and pushes it to the registry. The deploy job, with an approval for production, runs that same image. Config comes from environment variables and secrets from a vault. After the deploy I check /health, the logs and the error tracker. If something is wrong, I roll back to the previous image.”
+
+«Φτιάχνω ένα μικρό feature branch και κάνω μικρά commits. Ανοίγω pull request. Το CI τρέχει lint και τα tests, με αληθινή Postgres ως service. Ένας συνάδελφος κάνει review, και το main είναι προστατευμένο, άρα δεν γίνεται merge όσο οι έλεγχοι είναι κόκκινοι. Όταν γίνει merge, το CI χτίζει ένα Docker image με tag το SHA του commit και το ανεβάζει στο registry. Το deploy job, με έγκριση για την παραγωγή, τρέχει αυτό ακριβώς το image. Οι ρυθμίσεις έρχονται από μεταβλητές περιβάλλοντος και τα secrets από vault. Μετά το deploy ελέγχω το /health, τα logs και το error tracker. Αν κάτι πάει στραβά, γυρνάω στο προηγούμενο image.»
+
+</details>
+
+</details>
+
+<details id="lab-F1" className="lab">
+<summary><strong>F1</strong> Τελικό project: Docker Compose + CI <span className="lab-where">VS Code + GitHub</span></summary>
+
+Στο τελικό σου project: `Dockerfile` για το API και για το React, `compose.yaml` με Postgres, και workflow που τρέχει τα tests και χτίζει τα images. Στο README: πώς το ξεκινάς με μία εντολή (`docker compose up`).
+
+</details>

@@ -43,3 +43,6 @@ supabase.txt
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Αντίγραφο του μαθήματος AI Engineer (npm run sync:ai). Δεν μπαίνει στο repo.
+/public/ai-engineer/

@@ -65,6 +65,13 @@ export function SiteHeader() {
             <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">{progressPercent}%</span>
           </div>
 
+          <Link
+            href="/plan"
+            className="flex h-9 items-center rounded-lg bg-amber-400 px-3 text-sm font-bold text-gray-900 transition-colors hover:bg-amber-300"
+          >
+            Πρόγραμμα
+          </Link>
+
           <button
             onClick={() => setSearchOpen(true)}
             className="flex h-9 items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 text-sm text-gray-500 transition-colors hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400 dark:hover:bg-gray-800"

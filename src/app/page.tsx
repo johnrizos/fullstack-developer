@@ -99,6 +99,19 @@ export default function Home() {
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-10 px-4 py-8 md:py-12">
+      <Link
+        href="/plan"
+        className="flex flex-col gap-1 rounded-2xl border-2 border-amber-400 bg-amber-50 p-5 transition-colors hover:bg-amber-100 md:flex-row md:items-center md:justify-between dark:bg-amber-950/30 dark:hover:bg-amber-950/50"
+      >
+        <span>
+          <span className="block text-lg font-bold text-gray-900 dark:text-white">Πρόγραμμα 8 εβδομάδων, 4 ώρες τη μέρα</span>
+          <span className="block text-gray-600 dark:text-gray-400">
+            Frontend, Backend, DevOps και AI Engineer κάθε μέρα. Σου λέει τι διαβάζεις και τι ασκήσεις κάνεις σήμερα.
+          </span>
+        </span>
+        <span className="shrink-0 font-bold text-amber-700 dark:text-amber-400">Δες τη σημερινή μέρα →</span>
+      </Link>
+
       <section className="text-center">
         <p className="mb-3 text-sm font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">Learn by building</p>
         <h2 className="mb-4 text-3xl font-extrabold tracking-tight text-gray-900 md:text-5xl dark:text-white">

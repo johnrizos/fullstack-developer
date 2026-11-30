@@ -8,6 +8,10 @@ const nextConfig: NextConfig = {
   basePath: isGitHubPages ? "/fullstack-developer" : undefined,
   assetPrefix: isGitHubPages ? "/fullstack-developer/" : undefined,
   trailingSlash: isGitHubPages,
+  env: {
+    // Για links σε στατικά αρχεία του public/ (π.χ. /ai-engineer/*.html) που δεν περνούν από το <Link>.
+    NEXT_PUBLIC_BASE_PATH: isGitHubPages ? "/fullstack-developer" : "",
+  },
   images: {
     unoptimized: true,
   },
