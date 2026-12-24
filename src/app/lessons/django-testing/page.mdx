@@ -1,0 +1,307 @@
+# Testing Django Apps
+
+Κάθε φορά που αλλάζεις κάτι, ανοίγεις τον browser και δοκιμάζεις: δουλεύει η λίστα; το login; η διαγραφή; Με δέκα σελίδες κουράζεσαι, με πενήντα ξεχνάς. Ένα **test** είναι κώδικας που κάνει αυτή τη δοκιμή για σένα, σε δευτερόλεπτα.
+
+## Τι θα μπορείς στο τέλος
+
+- να γράφεις και να τρέχεις tests,
+- να ελέγχεις σελίδες, φόρμες και δικαιώματα χωρίς browser,
+- να διαβάζεις ένα αποτυχημένο test,
+- να αποφασίζεις τι αξίζει να ελέγξεις.
+
+## Το πρώτο test
+
+Κάθε test έχει τρία βήματα: **ετοίμασε** δεδομένα, **κάνε** κάτι, **έλεγξε** το αποτέλεσμα.
+
+```python title="blog/tests.py"
+from django.test import TestCase
+
+from accounts.models import User
+
+from .models import Post
+
+
+class PostModelTests(TestCase):
+    def test_new_post_is_a_draft(self):
+        # ετοίμασε
+        anna = User.objects.create_user("anna", password="test-pass-123")
+        # κάνε
+        post = Post.objects.create(title="Δοκιμή", body="Κείμενο", author=anna)
+        # έλεγξε
+        self.assertFalse(post.published)
+```
+
+```bash
+python manage.py test
+```
+
+Θα δεις `Ran 1 test` και `OK`.
+
+- Το όνομα κάθε function ξεκινά με **`test_`**. Αλλιώς το Django την αγνοεί.
+- Το `assertFalse` σημαίνει «περιμένω αυτό να είναι False». Αν δεν είναι, το test αποτυγχάνει.
+- Τα tests τρέχουν σε **ξεχωριστή, προσωρινή βάση**. Τα δικά σου δεδομένα δεν τα αγγίζουν. Και μετά από κάθε test οι αλλαγές του αναιρούνται, οπότε το ένα δεν επηρεάζει το άλλο.
+
+## Κάν' το να αποτύχει
+
+Άλλαξε προσωρινά το `assertFalse` σε `assertTrue` και τρέξε ξανά:
+
+```txt
+FAIL: test_new_post_is_a_draft (blog.tests.PostModelTests.test_new_post_is_a_draft)
+  File ".../blog/tests.py", line 15, in test_new_post_is_a_draft
+    self.assertTrue(post.published)
+AssertionError: False is not true
+
+FAILED (failures=1)
+```
+
+Διάβασέ το από κάτω προς τα πάνω: τι περίμενε, σε ποια γραμμή, σε ποιο test. Ένα test που δεν έχεις δει ποτέ να αποτυγχάνει ίσως δεν ελέγχει τίποτα. Τώρα επανάφερέ το.
+
+## Ο client: ένας browser χωρίς παράθυρο
+
+Μέσα σε κάθε test υπάρχει το `self.client`, που κάνει requests:
+
+```python
+response = self.client.get("/posts/")                   # άνοιξε σελίδα
+response = self.client.post("/posts/new/", {...})       # υπέβαλε φόρμα
+self.client.force_login(user)                           # συνδέσου ως user
+response.status_code                                    # 200, 302, 403, 404
+```
+
+| Έλεγχος | Τι σημαίνει |
+|---|---|
+| `assertEqual(a, b)` | Είναι ίσα |
+| `assertContains(response, "κείμενο")` | Η σελίδα άνοιξε και περιέχει το κείμενο |
+| `assertNotContains(...)` | Η σελίδα άνοιξε και **δεν** το περιέχει |
+| `assertRedirects(response, url)` | Έγινε redirect εκεί |
+| `assertNumQueries(n)` | Έγιναν ακριβώς `n` queries |
+
+## Όλα τα tests του blog
+
+Αντικατάστησε το αρχείο με αυτό. Διάβασε πρώτα **μόνο τα ονόματα** των functions: είναι η περιγραφή του τι υπόσχεται το blog.
+
+```python title="blog/tests.py"
+from django.test import TestCase
+from django.urls import reverse
+
+from accounts.models import User
+
+from .forms import PostForm
+from .models import Post, Tag
+from .services import create_post_with_tags
+
+
+class BlogTestCase(TestCase):
+    """Κοινά δεδομένα για όλα τα tests του blog."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.anna = User.objects.create_user("anna", password="test-pass-123")
+        cls.nikos = User.objects.create_user("nikos", password="test-pass-123")
+        cls.public = Post.objects.create(
+            title="Δημόσιο post", body="Κείμενο", author=cls.anna, published=True
+        )
+        cls.draft = Post.objects.create(
+            title="Μυστικό πρόχειρο", body="Κείμενο", author=cls.anna
+        )
+
+
+class PostListTests(BlogTestCase):
+    def test_shows_only_published_posts(self):
+        response = self.client.get(reverse("post_list"))
+        self.assertContains(response, "Δημόσιο post")
+        self.assertNotContains(response, "Μυστικό πρόχειρο")
+
+    def test_search_filters_results(self):
+        Post.objects.create(title="Python tips", body="...", author=self.anna, published=True)
+        response = self.client.get(reverse("post_list"), {"q": "python"})
+        self.assertContains(response, "Python tips")
+        self.assertNotContains(response, "Δημόσιο post")
+
+    def test_query_count_does_not_grow_with_posts(self):
+        for number in range(4):
+            Post.objects.create(
+                title=f"Post {number}", body="...", author=self.anna, published=True
+            )
+        # 1 query για το πλήθος (pagination) και 1 για τα posts
+        with self.assertNumQueries(2):
+            self.client.get(reverse("post_list"))
+
+
+class PostDetailTests(BlogTestCase):
+    def test_visitor_cannot_see_draft(self):
+        response = self.client.get(reverse("post_detail", args=[self.draft.pk]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_author_can_see_own_draft(self):
+        self.client.force_login(self.anna)
+        response = self.client.get(reverse("post_detail", args=[self.draft.pk]))
+        self.assertContains(response, "Μυστικό πρόχειρο")
+
+
+class PostCreateTests(BlogTestCase):
+    def test_visitor_is_sent_to_login(self):
+        url = reverse("post_create")
+        response = self.client.get(url)
+        self.assertRedirects(response, f"{reverse('login')}?next={url}")
+
+    def test_author_is_the_logged_in_user(self):
+        self.client.force_login(self.nikos)
+        response = self.client.post(
+            reverse("post_create"),
+            # προσπαθεί να δηλώσει άλλον ως συγγραφέα
+            {"title": "Νέο άρθρο", "body": "Κείμενο", "author": self.anna.pk},
+        )
+        self.assertRedirects(response, reverse("my_posts"))
+        self.assertEqual(Post.objects.get(title="Νέο άρθρο").author, self.nikos)
+
+
+class OwnershipTests(BlogTestCase):
+    def test_user_cannot_edit_post_of_another(self):
+        self.client.force_login(self.nikos)
+        url = reverse("post_update", args=[self.public.pk])
+        response = self.client.post(url, {"title": "Χακαρισμένο", "body": "..."})
+        self.assertEqual(response.status_code, 404)
+        self.public.refresh_from_db()
+        self.assertEqual(self.public.title, "Δημόσιο post")
+
+    def test_user_cannot_delete_post_of_another(self):
+        self.client.force_login(self.nikos)
+        response = self.client.post(reverse("post_delete", args=[self.public.pk]))
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(Post.objects.filter(pk=self.public.pk).exists())
+
+    def test_author_can_delete_own_post(self):
+        self.client.force_login(self.anna)
+        response = self.client.post(reverse("post_delete", args=[self.public.pk]))
+        self.assertRedirects(response, reverse("my_posts"))
+        self.assertFalse(Post.objects.filter(pk=self.public.pk).exists())
+
+
+class PostFormTests(TestCase):
+    def test_short_title_is_rejected(self):
+        form = PostForm({"title": "Όχι", "body": "Κείμενο"})
+        self.assertFalse(form.is_valid())
+        self.assertIn("title", form.errors)
+
+
+class CreatePostWithTagsTests(BlogTestCase):
+    def test_reuses_existing_tag(self):
+        Tag.objects.create(name="python")
+        post = create_post_with_tags(self.anna, "Τίτλος", "Κείμενο", ["Python", "django"])
+        self.assertEqual(post.tags.count(), 2)
+        self.assertEqual(Tag.objects.filter(name="python").count(), 1)
+
+    def test_nothing_is_saved_when_a_tag_is_empty(self):
+        with self.assertRaises(ValueError):
+            create_post_with_tags(self.anna, "Μισό post", "Κείμενο", ["python", " "])
+        self.assertFalse(Post.objects.filter(title="Μισό post").exists())
+```
+
+Τα καινούρια σημεία:
+
+- **`setUpTestData`**: τρέχει μία φορά για κάθε class και ετοιμάζει κοινά δεδομένα. Τα βρίσκεις με `self.anna`, `self.public`.
+- **`class PostListTests(BlogTestCase)`**: κληρονομεί αυτά τα δεδομένα, για να μην τα ξαναγράφουμε.
+- **`refresh_from_db()`**: ξαναδιαβάζει το object από τη βάση. Το request άλλαξε, ή όχι, τη βάση και όχι το αντίγραφο που κρατάς στη μνήμη.
+- **`assertRaises`**: περιμένει σφάλμα. Αν δεν γίνει, το test αποτυγχάνει.
+
+Τα πιο πολύτιμα είναι τα `OwnershipTests`. Αν κάποτε κάποιος σβήσει κατά λάθος το `get_queryset`, θα το μάθεις εσύ από το test και όχι ένας χρήστης.
+
+## Τρέξε μόνο ό,τι χρειάζεσαι
+
+```bash
+python manage.py test                              # όλα
+python manage.py test blog                         # ένα app
+python manage.py test blog.tests.OwnershipTests    # μία class
+python manage.py test --failfast                   # σταμάτα στο πρώτο λάθος
+```
+
+## Τι αξίζει να ελέγξεις
+
+Μην ελέγχεις αν δουλεύει το ίδιο το Django. Έλεγξε **τους δικούς σου κανόνες**, με αυτή τη σειρά:
+
+1. **Δικαιώματα**: ποιος δεν πρέπει να μπει;
+2. **Κανόνες δεδομένων**: τι απορρίπτει η φόρμα;
+3. **Βασικές διαδρομές**: δημιουργία, αλλαγή, διαγραφή.
+4. **Κάθε bug που διόρθωσες**: πρώτα ένα test που αποτυγχάνει, μετά η διόρθωση. Έτσι δεν θα επιστρέψει.
+
+Πολλές ομάδες χρησιμοποιούν **pytest** με το `pytest-django` και πιο σύντομη σύνταξη. Οι ιδέες είναι ακριβώς ίδιες, και τα tests που έγραψες εδώ τρέχουν και με αυτό.
+
+## Αν κάτι δεν δουλεύει
+
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| `Ran 0 tests` | Το όνομα δεν ξεκινά με `test`, ή είσαι σε λάθος φάκελο |
+| Παίρνεις 302 ενώ περίμενες 200 | Δεν έκανες `force_login` |
+| Παίρνεις 200 ενώ περίμενες redirect | Η φόρμα έχει λάθη. Δες `response.context["form"].errors` |
+| Το object δεν άλλαξε | Ξέχασες το `refresh_from_db()` |
+
+## Πώς απαντάς στη συνέντευξη
+
+«How do you test a Django application?»
+
+> I use Django's `TestCase`, which wraps each test in a transaction and runs against a separate test database. I test behaviour through the test client: status codes, redirects, page content and database state. I prioritise permissions and ownership, then validation and the main flows, and I use `assertNumQueries` to catch N+1 regressions. When I fix a bug I first write a failing test for it, and the whole suite runs in CI on every pull request.
+
+<Flashcards
+  title="Django testing — κάρτες επανάληψης"
+  cards={[
+    {
+      question: "Ποια είναι τα τρία βήματα ενός test;",
+      answer: "Ετοίμασε δεδομένα, κάνε την ενέργεια, έλεγξε το αποτέλεσμα (Arrange, Act, Assert)."
+    },
+    {
+      question: "Κινδυνεύουν τα δεδομένα σου όταν τρέχεις tests;",
+      answer: "Όχι. Το Django φτιάχνει προσωρινή βάση και αναιρεί τις αλλαγές μετά από κάθε test."
+    },
+    {
+      question: "Τι κάνει το self.client;",
+      answer: "Στέλνει requests στις σελίδες σου σαν browser, χωρίς να τρέχει server."
+    },
+    {
+      question: "Πότε χρειάζεται refresh_from_db();",
+      answer: "Όταν ένα request μπορεί να άλλαξε τη βάση και θέλεις να δεις τη νέα τιμή στο object που ήδη κρατάς."
+    },
+    {
+      question: "Τι ελέγχεις πρώτο σε μια εφαρμογή με χρήστες;",
+      answer: "Τα δικαιώματα: ότι κανείς δεν βλέπει και δεν αλλάζει δεδομένα άλλου."
+    }
+  ]}
+/>
+
+<Exercise
+  question="Βρήκες ένα bug: η αναζήτηση δείχνει και πρόχειρα. Ποια σειρά ακολουθείς;"
+  options={[
+    "Διορθώνω και δοκιμάζω μία φορά στον browser.",
+    "Γράφω test που αποτυγχάνει εξαιτίας του bug, διορθώνω, βλέπω το test να περνά.",
+    "Γράφω tests για όλο το project και μετά διορθώνω."
+  ]}
+  correctOptionIndex={1}
+  explanation="Σωστά. Το αποτυχημένο test αποδεικνύει ότι βρήκες το bug, και μένει εκεί για να μην επιστρέψει."
+/>
+
+<TrainingLab
+  title="Προστάτεψε το blog με tests"
+  scenario="Γράψε tests για τα κομμάτια που πρόσθεσες εσύ, και απόδειξε ότι πιάνουν πραγματικά λάθη."
+  outcomes={[
+    "Να γράφεις tests για δικαιώματα και φόρμες.",
+    "Να διαβάζεις αποτυχίες.",
+    "Να επιβεβαιώνεις ότι ένα test έχει αξία."
+  ]}
+  steps={[
+    "Έλεγξε το /drafts/ για επισκέπτη (302), απλό χρήστη (403) και Editor (200).",
+    "Έλεγξε ότι η εγγραφή δημιουργεί χρήστη και τον συνδέει.",
+    "Έλεγξε τον κανόνα των 20 χαρακτήρων για δημοσίευση.",
+    "Σβήσε προσωρινά το get_queryset από το OwnPostsMixin, βάλε στη θέση του model = Post και δες ποια tests αποτυγχάνουν.",
+    "Επανάφερέ το και βεβαιώσου ότι περνούν όλα."
+  ]}
+  checkpoints={[
+    "Κάθε ρόλος έχει το δικό του test.",
+    "Τα ownership tests έπιασαν το λάθος που έκανες επίτηδες.",
+    "Όλα τα tests περνούν στο τέλος."
+  ]}
+  mistakes={[
+    "Να ελέγχεις μόνο ότι η σελίδα ανοίγει.",
+    "Να γράφεις tests που εξαρτώνται το ένα από το άλλο.",
+    "Να αλλάζεις το test για να περάσει, χωρίς να καταλάβεις γιατί απέτυχε."
+  ]}
+  mastery="Το μάθημα έχει πετύχει όταν αλλάζεις κώδικα με ηρεμία, επειδή ξέρεις ότι τα tests θα σου πουν αν έσπασε κάτι."
+/>

@@ -1,0 +1,334 @@
+# Custom User & File Uploads
+
+Στο μάθημα των models φτιάξαμε έναν άδειο `User` και είπαμε «θα χρειαστεί αργότερα». Ήρθε η ώρα: θα αποκτήσει βιογραφικό και φωτογραφία, και θα μάθεις να δέχεσαι αρχεία από χρήστες.
+
+## Τι θα μπορείς στο τέλος
+
+- να προσθέτεις πεδία στον χρήστη,
+- να δέχεσαι και να δείχνεις εικόνες,
+- να φτιάχνεις σελίδα προφίλ,
+- να ελέγχεις τα αρχεία που ανεβαίνουν.
+
+## Γιατί το κάναμε από την αρχή
+
+Σχεδόν κάθε πίνακας δείχνει στον χρήστη: posts, σχόλια, sessions. Αν άλλαζες το model του χρήστη **αφού** υπάρχουν δεδομένα, θα έπρεπε να αλλάξεις όλες αυτές τις συνδέσεις. Επειδή έχουμε ήδη δικό μας `User`, τώρα απλώς προσθέτουμε πεδία, όπως σε κάθε model.
+
+Δύο τρόποι να αναφέρεσαι στον χρήστη:
+
+| Πού γράφεις | Τι χρησιμοποιείς |
+|---|---|
+| Σε `ForeignKey` μέσα σε models | `settings.AUTH_USER_MODEL` |
+| Σε views, forms, tests | `from accounts.models import User` ή `get_user_model()` |
+
+Σε κώδικα που θα χρησιμοποιηθεί και σε άλλα projects προτίμησε το `get_user_model()`, που επιστρέφει όποιον User έχει ορίσει το κάθε project.
+
+## Πού πάνε τα αρχεία
+
+Όταν ανεβαίνει μια φωτογραφία:
+
+- το **αρχείο** αποθηκεύεται σε έναν φάκελο στον δίσκο,
+- στη **βάση** μπαίνει μόνο η διαδρομή του, π.χ. `avatars/anna.jpg`.
+
+Αυτά τα αρχεία λέγονται **media** και τα κρατάμε χωριστά από τα static, που είναι δικά μας.
+
+## Βήμα 1: Ρυθμίσεις
+
+Για εικόνες το Django χρειάζεται τη βιβλιοθήκη Pillow:
+
+```bash
+python -m pip install pillow
+```
+
+```python title="config/settings.py — πρόσθεσε στο τέλος"
+MEDIA_URL = "media/"
+MEDIA_ROOT = BASE_DIR / "media"
+```
+
+Το `MEDIA_ROOT` είναι ο φάκελος στον δίσκο και το `MEDIA_URL` η διεύθυνση στον browser. Όσο δουλεύουμε τοπικά, ζητάμε από το Django να σερβίρει αυτά τα αρχεία:
+
+```python title="config/urls.py"
+from django.conf import settings
+from django.conf.urls.static import static
+from django.contrib import admin
+from django.urls import include, path
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("accounts/", include("accounts.urls")),
+    path("accounts/", include("django.contrib.auth.urls")),
+    path("", include("blog.urls")),
+]
+
+urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+```
+
+Η τελευταία γραμμή δουλεύει **μόνο** με `DEBUG = True`. Σε πραγματικό server τα media τα σερβίρει άλλο πρόγραμμα, όπως θα δεις στο τελικό project.
+
+## Βήμα 2: Τα νέα πεδία
+
+```python title="accounts/models.py"
+from django.contrib.auth.models import AbstractUser
+from django.db import models
+
+
+class User(AbstractUser):
+    bio = models.TextField("Λίγα λόγια", blank=True)
+    avatar = models.ImageField("Φωτογραφία", upload_to="avatars/", blank=True)
+```
+
+Το `blank=True` κάνει το πεδίο προαιρετικό. Το `upload_to` είναι ο υποφάκελος μέσα στο `media/`. Το πρώτο κείμενο είναι η ετικέτα που θα φαίνεται στις φόρμες.
+
+```bash
+python manage.py makemigrations
+python manage.py migrate
+```
+
+Δείξε τα νέα πεδία και στο admin:
+
+```python title="accounts/admin.py"
+from django.contrib import admin
+from django.contrib.auth.admin import UserAdmin
+
+from .models import User
+
+
+@admin.register(User)
+class CustomUserAdmin(UserAdmin):
+    fieldsets = UserAdmin.fieldsets + (("Προφίλ", {"fields": ("bio", "avatar")}),)
+```
+
+## Βήμα 3: Φόρμα με έλεγχο αρχείου
+
+```python title="accounts/forms.py"
+from django import forms
+from django.contrib.auth.forms import UserCreationForm
+
+from .models import User
+
+MAX_AVATAR_SIZE = 2 * 1024 * 1024  # 2 MB
+
+
+class SignupForm(UserCreationForm):
+    class Meta(UserCreationForm.Meta):
+        model = User
+        fields = ("username", "email")
+
+
+class ProfileForm(forms.ModelForm):
+    class Meta:
+        model = User
+        fields = ["first_name", "last_name", "bio", "avatar"]
+
+    def clean_avatar(self):
+        avatar = self.cleaned_data["avatar"]
+        if "avatar" in self.changed_data and avatar and avatar.size > MAX_AVATAR_SIZE:
+            raise forms.ValidationError("Η φωτογραφία πρέπει να είναι έως 2 MB.")
+        return avatar
+```
+
+Το `ImageField` ελέγχει μόνο του ότι το αρχείο **είναι** εικόνα, οπότε ένα `virus.exe` απορρίπτεται. Το μέγεθος το ελέγχουμε εμείς, και μόνο όταν ανέβηκε νέο αρχείο.
+
+> Πρόσεξε τι **λείπει** από τα `fields`: `is_staff`, `is_superuser`, `groups`. Αν έγραφες `fields = "__all__"`, ένας χρήστης θα μπορούσε να κάνει τον εαυτό του διαχειριστή. Γράφε πάντα ονομαστικά τα πεδία.
+
+## Βήμα 4: Views
+
+```python title="accounts/views.py"
+from django.contrib import messages
+from django.contrib.auth import login
+from django.contrib.auth.decorators import login_required
+from django.shortcuts import get_object_or_404, redirect, render
+
+from .forms import ProfileForm, SignupForm
+from .models import User
+
+
+def signup(request):
+    if request.method == "POST":
+        form = SignupForm(request.POST)
+        if form.is_valid():
+            user = form.save()
+            login(request, user)
+            return redirect("post_list")
+    else:
+        form = SignupForm()
+    return render(request, "accounts/signup.html", {"form": form})
+
+
+def profile_detail(request, username):
+    profile = get_object_or_404(User, username=username, is_active=True)
+    posts = profile.posts.filter(published=True)
+    return render(request, "accounts/profile_detail.html", {"profile": profile, "posts": posts})
+
+
+@login_required
+def profile_edit(request):
+    if request.method == "POST":
+        form = ProfileForm(request.POST, request.FILES, instance=request.user)
+        if form.is_valid():
+            form.save()
+            messages.success(request, "Το προφίλ ενημερώθηκε.")
+            return redirect("profile_detail", username=request.user.username)
+    else:
+        form = ProfileForm(instance=request.user)
+    return render(request, "accounts/profile_edit.html", {"form": form})
+```
+
+Δύο νέα πράγματα στο `profile_edit`:
+
+- **`request.FILES`**: τα αρχεία έρχονται χωριστά από τα υπόλοιπα δεδομένα. Αν το ξεχάσεις, η φωτογραφία δεν αποθηκεύεται και **δεν** βγαίνει σφάλμα.
+- **`instance=request.user`**: «άλλαξε αυτόν τον χρήστη, μη φτιάξεις καινούριο». Αφού είναι πάντα ο συνδεδεμένος, δεν υπάρχει id στο URL που θα μπορούσε να πειράξει κάποιος.
+
+Στο `profile_detail` ονομάσαμε τη μεταβλητή `profile` και όχι `user`. Το `user` στα templates είναι ο **συνδεδεμένος** χρήστης, και θα τον αντικαθιστούσαμε κατά λάθος.
+
+```python title="accounts/urls.py"
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    path("signup/", views.signup, name="signup"),
+    path("profile/", views.profile_edit, name="profile_edit"),
+    path("users/<str:username>/", views.profile_detail, name="profile_detail"),
+]
+```
+
+## Βήμα 5: Templates
+
+```html title="accounts/templates/accounts/profile_edit.html"
+{% extends "base.html" %}
+
+{% block title %}Το προφίλ μου{% endblock %}
+
+{% block content %}
+  <h1>Το προφίλ μου</h1>
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ form }}
+    <button>Αποθήκευση</button>
+  </form>
+{% endblock %}
+```
+
+Το `enctype="multipart/form-data"` λέει στον browser να στείλει **το αρχείο** και όχι μόνο το όνομά του. Χρειάζεται σε κάθε φόρμα με αρχεία.
+
+```html title="accounts/templates/accounts/profile_detail.html"
+{% extends "base.html" %}
+
+{% block title %}{{ profile.username }}{% endblock %}
+
+{% block content %}
+  {% if profile.avatar %}
+    <img src="{{ profile.avatar.url }}" alt="Φωτογραφία: {{ profile.username }}" width="120">
+  {% endif %}
+  <h1>{{ profile.get_full_name|default:profile.username }}</h1>
+  {{ profile.bio|linebreaks }}
+
+  {% if profile == user %}
+    <a href="{% url 'profile_edit' %}">Αλλαγή προφίλ</a>
+  {% endif %}
+
+  <h2>Posts</h2>
+  {% for post in posts %}
+    <p><a href="{% url 'post_detail' post.pk %}">{{ post.title }}</a></p>
+  {% empty %}
+    <p>Κανένα post ακόμα.</p>
+  {% endfor %}
+{% endblock %}
+```
+
+Το `{% if profile.avatar %}` είναι απαραίτητο. Αν ζητήσεις το `.url` ενώ δεν υπάρχει αρχείο, η σελίδα σκάει.
+
+Τέλος, στο `templates/base.html` κάνε το όνομα του χρήστη link προς το προφίλ του:
+
+```html title="templates/base.html — στη θέση του «Γεια σου»"
+<a href="{% url 'profile_detail' user.username %}">{{ user.username }}</a>
+```
+
+## Τι δεν ανεβάζεις στο git
+
+Τα αρχεία των χρηστών, η τοπική βάση, το venv και τα αρχεία με κωδικούς (`.env`) δεν ανήκουν στον κώδικα:
+
+```txt title=".gitignore"
+.venv/
+__pycache__/
+db.sqlite3
+media/
+staticfiles/
+.env*
+```
+
+## Αν κάτι δεν δουλεύει
+
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| Η φωτογραφία δεν αποθηκεύεται, χωρίς σφάλμα | Λείπει το `enctype` ή το `request.FILES` |
+| `Cannot use ImageField because Pillow is not installed` | `python -m pip install pillow` |
+| `The 'avatar' attribute has no file associated with it` | Λείπει το `{% if profile.avatar %}` |
+| Σπασμένη εικόνα στη σελίδα | Λείπει το `static(...)` από το `config/urls.py` |
+
+## Πώς απαντάς στη συνέντευξη
+
+«Why start with a custom user model, and how do you handle uploads?»
+
+> Changing the user model mid-project is painful because many tables reference it, so I start every project with a custom user extending `AbstractUser` and point `AUTH_USER_MODEL` to it before the first migration. For uploads I use `ImageField`, which stores the file through the storage backend and only the path in the database. The form needs `multipart/form-data` and `request.FILES`. I validate type and size, list form fields explicitly so nobody can set `is_staff`, and in production media is served by a web server or object storage, not by Django.
+
+<Flashcards
+  title="Custom user & media — κάρτες επανάληψης"
+  cards={[
+    {
+      question: "Πότε ορίζεις custom user model;",
+      answer: "Στην αρχή, πριν το πρώτο migrate. Μετά πολλοί πίνακες δείχνουν ήδη στον χρήστη και η αλλαγή γίνεται δύσκολη."
+    },
+    {
+      question: "Τι αποθηκεύεται στη βάση όταν ανεβαίνει μια εικόνα;",
+      answer: "Μόνο η διαδρομή του αρχείου. Το ίδιο το αρχείο πάει στο MEDIA_ROOT ή σε υπηρεσία αποθήκευσης."
+    },
+    {
+      question: "Ποια δύο πράγματα χρειάζεται μια φόρμα με αρχεία;",
+      answer: "enctype=\"multipart/form-data\" στο HTML και request.FILES στο view."
+    },
+    {
+      question: "Γιατί δεν γράφουμε fields = \"__all__\" στη φόρμα του χρήστη;",
+      answer: "Γιατί θα έβαζε στη φόρμα και τα is_staff και is_superuser, και ο καθένας θα γινόταν διαχειριστής."
+    }
+  ]}
+/>
+
+<Exercise
+  question="Η φόρμα προφίλ αποθηκεύει το bio αλλά ποτέ τη φωτογραφία, χωρίς κανένα σφάλμα. Τι ελέγχεις πρώτα;"
+  options={[
+    "Αν έτρεξε το migrate.",
+    "Αν υπάρχει enctype=\"multipart/form-data\" στη φόρμα και request.FILES στο view.",
+    "Αν ο χρήστης είναι superuser."
+  ]}
+  correctOptionIndex={1}
+  explanation="Σωστά. Αφού το πεδίο είναι προαιρετικό, η φόρμα θεωρεί απλώς ότι δεν στάλθηκε αρχείο και συνεχίζει."
+/>
+
+<TrainingLab
+  title="Εικόνα εξωφύλλου στα posts"
+  scenario="Κάθε post μπορεί να έχει προαιρετικά μια εικόνα. Κάνε όλη τη διαδρομή από το model μέχρι τη σελίδα."
+  outcomes={[
+    "Να προσθέτεις πεδίο αρχείου σε υπάρχον model.",
+    "Να ελέγχεις μέγεθος και τύπο.",
+    "Να δείχνεις εικόνες με ασφάλεια."
+  ]}
+  steps={[
+    "Πρόσθεσε στο Post ένα cover = ImageField(upload_to=\"covers/\", blank=True) και κάνε migrate.",
+    "Βάλε το cover στα fields της PostForm και έλεγχο για έως 3 MB.",
+    "Πρόσθεσε το enctype στο post_form.html. Τα CBV στέλνουν μόνα τους το request.FILES.",
+    "Δείξε την εικόνα στο post_detail.html, μόνο αν υπάρχει.",
+    "Προσπάθησε να ανεβάσεις ένα .txt μετονομασμένο σε .jpg."
+  ]}
+  checkpoints={[
+    "Ένα post χωρίς εικόνα εμφανίζεται κανονικά.",
+    "Το ψεύτικο .jpg απορρίπτεται με μήνυμα.",
+    "Ο φάκελος media δεν εμφανίζεται στο git status."
+  ]}
+  mistakes={[
+    "Να ζητάς .url χωρίς να ελέγξεις αν υπάρχει αρχείο.",
+    "Να ανεβάζεις τον φάκελο media στο git.",
+    "Να εμπιστεύεσαι την κατάληξη του αρχείου."
+  ]}
+  mastery="Το μάθημα έχει πετύχει όταν προσθέτεις πεδίο αρχείου σε οποιοδήποτε model και ξέρεις πού βρίσκεται το αρχείο στον δίσκο."
+/>

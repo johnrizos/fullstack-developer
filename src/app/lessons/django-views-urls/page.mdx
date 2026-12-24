@@ -1,161 +1,265 @@
 # Views & URL Routing
 
-Το view είναι ο controller του Django: δέχεται το `request`, κάνει τη δουλειά, και επιστρέφει `response`. Εδώ μαθαίνεις function-based & class-based views, και πώς το URLconf αντιστοιχίζει URLs σε views.
+Έχεις posts στη βάση και τα διαχειρίζεσαι από το admin. Τώρα θα τα δείξουμε στους επισκέπτες: μια σελίδα με όλα τα posts και μία σελίδα για το καθένα.
 
-## Function-based views (FBV)
+## Τι θα μπορείς στο τέλος
 
-```python
-# blog/views.py
-from django.shortcuts import render, get_object_or_404, redirect
+- να παίρνεις δεδομένα από τη βάση μέσα σε ένα view,
+- να φτιάχνεις URLs με μεταβλητό κομμάτι, όπως `/posts/5/`,
+- να επιστρέφεις σωστό 404,
+- να ξεχωρίζεις GET από POST,
+- να ξέρεις τι είναι middleware και τι class-based view.
+
+## Βήμα 1: Λίστα από τη βάση
+
+```python title="blog/views.py"
+from django.shortcuts import get_object_or_404, render
+
 from .models import Post
 
+
 def post_list(request):
-    posts = Post.objects.filter(published=True)
+    posts = Post.objects.filter(published=True).select_related("author")
     return render(request, "blog/post_list.html", {"posts": posts})
 
+
 def post_detail(request, pk):
-    post = get_object_or_404(Post, pk=pk)   # 404 αν δεν υπάρχει
+    post = get_object_or_404(Post, pk=pk, published=True)
     return render(request, "blog/post_detail.html", {"post": post})
 ```
 
-Το `get_object_or_404` είναι το βολικό «βρες το ή γύρνα 404» — αντικαθιστά το χειροκίνητο try/except.
+Το `post_list` ζητά μόνο τα δημοσιευμένα. Το `select_related("author")` υπάρχει γιατί θα δείξουμε το όνομα του συγγραφέα και δεν θέλουμε N+1.
 
-## Χειρισμός HTTP methods
+Το `get_object_or_404` σημαίνει «βρες ένα post με αυτά τα στοιχεία, αλλιώς δείξε σελίδα 404». Χωρίς αυτό, ένα λάθος URL θα έδειχνε στον επισκέπτη σφάλμα server (500).
 
-```python
-def post_create(request):
-    if request.method == "POST":
-        title = request.POST.get("title")
-        Post.objects.create(title=title, author=request.user)
-        return redirect("post_list")
-    return render(request, "blog/post_form.html")
-```
+> Πρόσεξε το `published=True` **και** στο `post_detail`. Αν το ξεχάσεις, οποιοσδήποτε μαντέψει το `/posts/7/` διαβάζει ένα πρόχειρο.
 
-Το `request.method`, `request.POST`, `request.GET`, `request.user` είναι τα βασικά εργαλεία ενός view.
+## Βήμα 2: URLs με μεταβλητή
 
-## URLconf — αντιστοίχιση
-
-```python
-# blog/urls.py
+```python title="blog/urls.py"
 from django.urls import path
+
 from . import views
 
 urlpatterns = [
-    path("", views.post_list, name="post_list"),
-    path("post/<int:pk>/", views.post_detail, name="post_detail"),
-    path("post/new/", views.post_create, name="post_create"),
+    path("posts/", views.post_list, name="post_list"),
+    path("posts/<int:pk>/", views.post_detail, name="post_detail"),
 ]
 ```
 
-Το `<int:pk>` είναι **path converter**: πιάνει αριθμό και τον περνά ως `pk` argument στο view. Άλλοι: `<slug:slug>`, `<str:name>`, `<uuid:id>`.
+Το `<int:pk>` σημαίνει «εδώ περίμενε έναν ακέραιο αριθμό και δώσ' τον στο view με το όνομα `pk`». Ανοίγεις `/posts/5/` και το Django καλεί `post_detail(request, pk=5)`.
 
-## Named URLs & reverse
+Το όνομα πρέπει να είναι **ίδιο** στο URL και στην παράμετρο της function.
+
+Άλλοι τύποι: `<str:name>` για κείμενο, `<slug:slug>` για κάτι σαν `my-first-post`, `<uuid:id>` για μοναδικά αναγνωριστικά.
+
+## Βήμα 3: Τα templates
+
+```html title="blog/templates/blog/post_list.html"
+<h1>Το blog μου</h1>
+<ul>
+  {% for post in posts %}
+    <li>
+      <a href="{% url 'post_detail' post.pk %}">{{ post.title }}</a>
+      — {{ post.author.username }}
+    </li>
+  {% empty %}
+    <li>Δεν υπάρχουν posts ακόμα.</li>
+  {% endfor %}
+</ul>
+```
+
+```html title="blog/templates/blog/post_detail.html"
+<h1>{{ post.title }}</h1>
+<p>Από {{ post.author.username }}</p>
+<div>{{ post.body }}</div>
+<a href="{% url 'post_list' %}">Πίσω στη λίστα</a>
+```
+
+Στα templates **δεν** βάζεις παρενθέσεις. Αν στην Python θα έγραφες `post.tags.all()`, στο template γράφεις `post.tags.all`.
+
+### Γιατί `{% url %}` και όχι `/posts/5/`
+
+Το `{% url 'post_detail' post.pk %}` βρίσκει τη διεύθυνση από το **όνομα** που έδωσες στο `path`. Αν αύριο αλλάξεις το `posts/` σε `articles/`, αλλάζεις μία γραμμή στο `urls.py` και όλα τα links συνεχίζουν να δουλεύουν.
+
+Στην Python η αντίστοιχη εντολή είναι το `reverse`:
 
 ```python
-# στον κώδικα
 from django.urls import reverse
-url = reverse("post_detail", args=[42])   # /post/42/
-return redirect("post_detail", pk=42)
+
+reverse("post_detail", args=[5])   # "/posts/5/"
 ```
 
-```html
-<!-- στο template -->
-<a href="{% url 'post_detail' post.pk %}">Δες</a>
+## Τι έχει μέσα το request
+
+Κάθε view παίρνει πρώτο όρισμα το `request`:
+
+| Τι | Τι περιέχει |
+|---|---|
+| `request.method` | `"GET"` ή `"POST"` |
+| `request.GET` | Ό,τι γράφει το URL μετά το `?`, π.χ. `?q=django` |
+| `request.POST` | Τα δεδομένα μιας φόρμας που στάλθηκε |
+| `request.user` | Ποιος είναι συνδεδεμένος |
+
+### GET και POST
+
+- **GET**: «δείξε μου κάτι». Links, αναζητήσεις, άνοιγμα σελίδας. Δεν αλλάζει δεδομένα.
+- **POST**: «κάνε κάτι». Δημιουργία, αλλαγή, διαγραφή, login.
+
+Ο κανόνας είναι σημαντικός: αν μια διαγραφή γινόταν με απλό link, θα αρκούσε να το ανοίξει μια μηχανή αναζήτησης για να χαθούν δεδομένα.
+
+## Βήμα 4: Απλή αναζήτηση
+
+Με το `request.GET` προσθέτουμε αναζήτηση στη λίστα:
+
+```python title="blog/views.py"
+from django.shortcuts import get_object_or_404, render
+
+from .models import Post
+
+
+def post_list(request):
+    query = request.GET.get("q", "")
+    posts = Post.objects.filter(published=True).select_related("author")
+    if query:
+        posts = posts.filter(title__icontains=query)
+    return render(request, "blog/post_list.html", {"posts": posts, "query": query})
+
+
+def post_detail(request, pk):
+    post = get_object_or_404(Post, pk=pk, published=True)
+    return render(request, "blog/post_detail.html", {"post": post})
 ```
 
-Πάντα αναφέρσου σε routes με το **όνομά** τους (`{% url %}` / `reverse`), όχι hardcoded paths — αν αλλάξει το URL, δεν σπάει τίποτα.
+Το `.get("q", "")` είναι το γνωστό `.get()` των dictionaries: αν δεν υπάρχει `q`, δώσε κενό string.
 
-## Class-based views (CBV)
+Δοκίμασε το `http://127.0.0.1:8000/posts/?q=django`. Τη φόρμα αναζήτησης θα τη βάλουμε στο επόμενο μάθημα.
 
-Για συνηθισμένα patterns (list, detail, create), το Django δίνει έτοιμες generic views με ελάχιστο κώδικα:
+## Middleware: οι έλεγχοι στην είσοδο
+
+Πριν φτάσει ένα request στο view σου, περνά από μια σειρά ελέγχων, τα **middleware**. Μετά η απάντηση περνά από τα ίδια, ανάποδα:
+
+```txt
+Request  → ασφάλεια → session → CSRF → ποιος είναι ο χρήστης → view
+Response ← ασφάλεια ← session ← CSRF ←──────────────────────── view
+```
+
+Σαν αεροδρόμιο: ό,τι κι αν ταξιδεύεις, περνάς πρώτα από τους ίδιους ελέγχους. Έτσι, για παράδειγμα, υπάρχει έτοιμο το `request.user` σε κάθε view.
+
+Είναι η λίστα `MIDDLEWARE` στο `settings.py`. Σπάνια γράφεις δικό σου στην αρχή, αλλά έτσι μοιάζει ένα που μετρά πόσο κράτησε κάθε request:
 
 ```python
-from django.views.generic import ListView, DetailView, CreateView
+import time
+
+
+class TimingMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        start = time.perf_counter()
+        response = self.get_response(request)   # εδώ τρέχουν τα επόμενα και το view
+        print(f"{request.path}: {time.perf_counter() - start:.3f}s")
+        return response
+```
+
+## Μια πρώτη ματιά στα class-based views
+
+Ένα view μπορεί να είναι και **class**. Το Django έχει έτοιμες classes για συνηθισμένες σελίδες:
+
+```python
+from django.views.generic import ListView
+
 
 class PostListView(ListView):
-    model = Post
+    queryset = Post.objects.filter(published=True)
     template_name = "blog/post_list.html"
     context_object_name = "posts"
-
-class PostDetailView(DetailView):
-    model = Post
-
-class PostCreateView(CreateView):
-    model = Post
-    fields = ["title", "body"]
-    success_url = "/posts/"
 ```
 
-```python
-# urls.py
-path("", PostListView.as_view(), name="post_list"),
-path("post/<int:pk>/", PostDetailView.as_view(), name="post_detail"),
-```
+Κάνει σχεδόν ό,τι και το δικό μας `post_list`. Στο `urls.py` γράφεις `PostListView.as_view()`.
 
-**FBV vs CBV**: τα FBV είναι ρητά και απλά (καλά για ξεκάθαρη/custom λογική)· τα CBV εξαλείφουν boilerplate για τα κλασικά CRUD patterns μέσω κληρονομικότητας/mixins.
+- **Function-based (FBV)**: βλέπεις κάθε βήμα. Ιδανικό για να μάθεις και για ασυνήθιστη λογική.
+- **Class-based (CBV)**: λιγότερος κώδικας για συνηθισμένες σελίδες, αλλά πολλά γίνονται «πίσω από τις κουρτίνες».
+
+Συνεχίζουμε με functions. Στα CBV θα επιστρέψουμε όταν θα έχεις δει τι σου γλιτώνουν.
+
+## Αν κάτι δεν δουλεύει
+
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| `NoReverseMatch` | Λάθος όνομα στο `{% url %}` ή ξέχασες το `post.pk` |
+| `got an unexpected keyword argument 'pk'` | Το view δεν έχει παράμετρο `pk` |
+| `The view ... didn't return an HttpResponse` | Ξέχασες το `return` |
+| Άδεια λίστα | Δεν έχεις κανένα post με `published=True` |
 
 ## Πώς απαντάς στη συνέντευξη
 
 «Function-based vs class-based views?»
 
-> A view receives the request and returns a response. FBVs are plain functions — explicit and easy to read, ideal for custom logic. CBVs are classes built on generic views like `ListView`, `DetailView` and `CreateView` that remove boilerplate for standard CRUD through inheritance and mixins. I route with a URLconf using path converters like `<int:pk>` to capture parameters, and I always reference routes by name with `reverse` or `{% url %}` rather than hardcoding paths, plus `get_object_or_404` for clean 404 handling.
+> A view takes a request and returns a response. Function-based views are explicit and easy to follow, so I use them for custom logic. Class-based generic views such as `ListView` or `UpdateView` remove boilerplate for standard CRUD through inheritance. I route with path converters like `<int:pk>`, refer to URLs by name with `reverse` or `{% url %}`, and use `get_object_or_404` so a missing record gives a 404, not a 500.
 
 <Flashcards
-  title="Django views — interview drills"
+  title="Django views — κάρτες επανάληψης"
   cards={[
     {
-      question: "FBV vs CBV;",
-      answer: "Function-based: απλές functions, ρητές, καλές για custom λογική. Class-based: generic views (ListView/DetailView/CreateView) που εξαλείφουν boilerplate για τα κλασικά CRUD μέσω κληρονομικότητας/mixins. Διάλεγε ανάλογα με το πόσο standard είναι το pattern."
+      question: "Τι κάνει το <int:pk> σε ένα URL;",
+      answer: "Περιμένει ακέραιο σε εκείνο το σημείο και τον δίνει στο view ως παράμετρο pk."
     },
     {
-      question: "Τι είναι τα path converters;",
-      answer: "Σύνταξη στο URLconf που πιάνει & μετατρέπει κομμάτι του URL: <int:pk>, <slug:slug>, <str:name>, <uuid:id>. Η τιμή περνά ως argument στο view με το όνομα μετά το ':'."
-    },
-    {
-      question: "Γιατί named URLs με reverse/{% url %};",
-      answer: "Αναφέρεσαι στο route με το όνομά του αντί για hardcoded path. Αν αλλάξει το URL pattern, όλα τα links/redirects παραμένουν σωστά. reverse() στον κώδικα, {% url 'name' %} στο template."
+      question: "Γιατί {% url 'post_detail' post.pk %} και όχι γραμμένη διεύθυνση;",
+      answer: "Βρίσκει τη διεύθυνση από το όνομα. Αν αλλάξει το URL, τα links δεν σπάνε."
     },
     {
       question: "Τι κάνει το get_object_or_404;",
-      answer: "Φέρνει ένα object ή πετά Http404 αν δεν υπάρχει — αυτόματο 404 αντί για χειροκίνητο try/except DoesNotExist. Καθαρότερος κώδικας σε detail/update/delete views."
+      answer: "Φέρνει ένα object ή δείχνει 404 αν δεν υπάρχει, αντί για σφάλμα server."
+    },
+    {
+      question: "Πότε GET και πότε POST;",
+      answer: "GET όταν απλώς διαβάζεις ή δείχνεις κάτι. POST όταν αλλάζεις δεδομένα."
+    },
+    {
+      question: "Τι είναι το middleware;",
+      answer: "Κώδικας που τρέχει πριν και μετά από κάθε view, π.χ. για session, CSRF και αναγνώριση χρήστη."
     }
   ]}
 />
 
 <Exercise
-  question="Τι κάνει το <int:pk> σε ένα URL pattern;"
+  question="Ένας επισκέπτης ανοίγει /posts/999/ και δεν υπάρχει τέτοιο post. Τι πρέπει να δει;"
   options={[
-    "Κρυπτογραφεί το URL.",
-    "Πιάνει έναν ακέραιο από το URL και τον περνά ως argument pk στο view.",
-    "Ορίζει το template."
+    "Σφάλμα 500, γιατί κάτι πήγε στραβά.",
+    "Σελίδα 404, που δίνει αυτόματα το get_object_or_404.",
+    "Μια άδεια σελίδα."
   ]}
   correctOptionIndex={1}
-  explanation="Σωστά. Είναι path converter: αντιστοιχεί μόνο αριθμούς και τους δίνει στο view ως pk."
+  explanation="Σωστά. Το 500 σημαίνει ότι χάλασε ο server. Εδώ ο server δουλεύει, απλώς δεν υπάρχει αυτό που ζήτησε ο επισκέπτης."
 />
 
 <TrainingLab
-  title="CRUD views με URL routing"
-  scenario="Υλοποίησε list/detail/create/update/delete για posts, πρώτα με function-based views και μετά μετατρέποντας μερικά σε class-based generic views."
+  title="Σελίδα για κάθε tag"
+  scenario="Φτιάξε το /tags/python/ που δείχνει όλα τα δημοσιευμένα posts με αυτό το tag."
   outcomes={[
-    "Να γράφεις FBV που χειρίζονται GET/POST.",
-    "Να ορίζεις URLconf με path converters και named URLs.",
-    "Να αναγνωρίζεις πότε ένα CBV εξοικονομεί κώδικα."
+    "Να γράφεις URL με μεταβλητή κειμένου.",
+    "Να φιλτράρεις μέσα από σχέση ManyToMany.",
+    "Να χειρίζεσαι κάτι που δεν υπάρχει."
   ]}
   steps={[
-    "Γράψε FBV post_list/post_detail με get_object_or_404.",
-    "Φτιάξε URLconf με <int:pk> και name σε κάθε route.",
-    "Πρόσθεσε post_create που χειρίζεται POST και κάνει redirect.",
-    "Μετάτρεψε το list/detail σε ListView/DetailView."
+    "Πρόσθεσε path(\"tags/<str:name>/\", views.tag_detail, name=\"tag_detail\").",
+    "Στο view βρες το Tag με get_object_or_404(Tag, name=name).",
+    "Πάρε τα posts με tag.posts.filter(published=True).",
+    "Φτιάξε template που δείχνει το όνομα του tag και τα posts.",
+    "Βάλε στο post_detail.html links προς τα tags του post."
   ]}
   checkpoints={[
-    "Τα URLs αναφέρονται με όνομα παντού.",
-    "Μη υπαρκτό post επιστρέφει 404.",
-    "Το CBV κάνει το ίδιο με λιγότερο κώδικα."
+    "Το /tags/python/ δείχνει μόνο δημοσιευμένα posts.",
+    "Ένα tag που δεν υπάρχει δίνει 404.",
+    "Κανένα link δεν έχει γραμμένη με το χέρι διεύθυνση."
   ]}
   mistakes={[
-    "Να γράφεις hardcoded URLs αντί για {% url %}.",
-    "Να ξεχνάς να χειριστείς και GET και POST σε form view.",
-    "Να φορτώνεις CBV εκεί που η λογική θέλει ρητό FBV."
+    "Να δείχνεις πρόχειρα επειδή ξέχασες το published=True.",
+    "Να αλλάζεις δεδομένα σε GET request.",
+    "Να έχεις άλλο όνομα στο URL και άλλο στην παράμετρο του view."
   ]}
-  mastery="Το μάθημα έχει πετύχει όταν διαλέγεις συνειδητά FBV ή CBV και στήνεις καθαρό, named URL routing."
+  mastery="Το μάθημα έχει πετύχει όταν φτιάχνεις σελίδα λίστας και σελίδα λεπτομέρειας για οποιοδήποτε model."
 />

@@ -1,0 +1,453 @@
+# Τελικό Project & Deployment
+
+Έχεις φτιάξει ένα blog με οδηγίες. Τώρα κάνεις δύο πράγματα: το **ανεβάζεις** σε πραγματικό server, και μετά φτιάχνεις **μόνος σου** μια δεύτερη εφαρμογή από κενό φάκελο.
+
+## Τι θα μπορείς στο τέλος
+
+- να ετοιμάζεις ένα Django project για πραγματικούς χρήστες,
+- να κρατάς τα μυστικά έξω από τον κώδικα,
+- να τρέχεις Django, PostgreSQL και web server με Docker,
+- να σχεδιάζεις και να ολοκληρώνεις δική σου εφαρμογή.
+
+# Μέρος Α: Ανέβασε το blog
+
+## Τι αλλάζει σε πραγματικό server
+
+| Στον υπολογιστή σου | Στον server | Γιατί |
+|---|---|---|
+| `runserver` | **Gunicorn** | Το `runserver` δεν είναι φτιαγμένο για πολλούς χρήστες ούτε για ασφάλεια |
+| SQLite | **PostgreSQL** | Πολλές ταυτόχρονες εγγραφές |
+| `DEBUG = True` | `DEBUG = False` | Οι σελίδες σφάλματος δείχνουν τον κώδικά σου |
+| Μυστικά στο `settings.py` | **Environment variables** | Ο κώδικας πάει στο GitHub, τα μυστικά όχι |
+| `http://` | `https://` | Κρυπτογραφημένη σύνδεση |
+
+Η διαδρομή ενός request θα είναι:
+
+```txt
+Browser → Caddy (HTTPS, εικόνες χρηστών) → Gunicorn → Django → PostgreSQL
+```
+
+## Βήμα 1: Βιβλιοθήκες
+
+```bash
+python -m pip install gunicorn whitenoise dj-database-url python-dotenv "psycopg[binary]"
+python -m pip freeze > requirements.txt
+```
+
+- **gunicorn**: τρέχει το Django για πολλούς χρήστες. Δεν τρέχει σε Windows, αλλά θα τρέξει μέσα στο Docker.
+- **whitenoise**: σερβίρει CSS και JavaScript.
+- **dj-database-url**: διαβάζει τα στοιχεία της βάσης από μία γραμμή κειμένου.
+- **python-dotenv**: φορτώνει τα μυστικά από ένα αρχείο `.env`.
+- **psycopg**: μιλάει με την PostgreSQL.
+
+Το `requirements.txt` γράφει τις ακριβείς εκδόσεις, για να είναι ίδιες και στον server.
+
+## Βήμα 2: Βγάλε τα μυστικά από τον κώδικα
+
+Στο `config/settings.py`, βάλε αυτά **στη θέση** των γραμμών `SECRET_KEY`, `DEBUG` και `ALLOWED_HOSTS`:
+
+```python title="config/settings.py — στη θέση των SECRET_KEY, DEBUG, ALLOWED_HOSTS"
+load_dotenv(BASE_DIR / ".env")
+
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+DEBUG = os.environ.get("DJANGO_DEBUG") == "1"
+ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+```
+
+Στην αρχή του αρχείου, δίπλα στο `from pathlib import Path`, πρόσθεσε τα imports:
+
+```python title="config/settings.py — στην αρχή"
+import os
+from pathlib import Path
+
+import dj_database_url
+from dotenv import load_dotenv
+```
+
+Δύο συνειδητές επιλογές:
+
+- Αν λείπει το `DJANGO_SECRET_KEY`, το πρόγραμμα **σταματά**. Καλύτερα από το να τρέξει με αδύναμο κλειδί.
+- Αν ξεχάσεις το `DJANGO_DEBUG`, το `DEBUG` είναι **False**. Το λάθος πέφτει στην ασφαλή πλευρά.
+
+Αντικατάστησε το `DATABASES`:
+
+```python title="config/settings.py — στη θέση του DATABASES"
+DATABASES = {
+    "default": dj_database_url.config(
+        default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
+        conn_max_age=600,
+    )
+}
+```
+
+Χωρίς `DATABASE_URL` συνεχίζει με SQLite, οπότε τοπικά δεν αλλάζει τίποτα.
+
+Στο `MIDDLEWARE`, βάλε το whitenoise **αμέσως μετά** το `SecurityMiddleware`:
+
+```python title="config/settings.py — στο MIDDLEWARE, κάτω από το SecurityMiddleware"
+"whitenoise.middleware.WhiteNoiseMiddleware",
+```
+
+Και στο τέλος του αρχείου:
+
+```python title="config/settings.py — πρόσθεσε στο τέλος"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+
+if not DEBUG:
+    STORAGES = {
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {
+            "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        },
+    }
+    # Ο Caddy μιλά HTTPS με τον χρήστη και μας το λέει με αυτό το header.
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+```
+
+Το `STATIC_ROOT` είναι ο φάκελος όπου η εντολή `collectstatic` μαζεύει όλα τα static αρχεία. Οι υπόλοιπες ρυθμίσεις επιβάλλουν HTTPS.
+
+Τα emails, όπως η επαναφορά κωδικού, τοπικά απλώς τυπώνονται στο terminal. Για να φεύγουν στ' αλήθεια χρειάζεσαι έναν πάροχο email, που θα σου δώσει διεύθυνση server, όνομα και κωδικό. Πρόσθεσε και αυτό:
+
+```python title="config/settings.py — πρόσθεσε στο τέλος, για τα emails"
+if os.environ.get("EMAIL_HOST"):
+    MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "OPTIONS": {
+                "host": os.environ["EMAIL_HOST"],
+                "port": 587,
+                "username": os.environ["EMAIL_USER"],
+                "password": os.environ["EMAIL_PASSWORD"],
+                "use_tls": True,
+            },
+        }
+    }
+    DEFAULT_FROM_EMAIL = os.environ["EMAIL_FROM"]
+```
+
+Αν δεν έχεις πάροχο ακόμα, άφησέ το έτσι. Το site δουλεύει, απλώς δεν στέλνει emails. Το `MAILERS` υπάρχει από το Django 6.1. Σε παλαιότερες εκδόσεις οι ρυθμίσεις λέγονται `EMAIL_HOST`, `EMAIL_HOST_USER` κ.λπ.
+
+Φτιάξε το αρχείο `.env` για τον υπολογιστή σου:
+
+```txt title=".env"
+DJANGO_DEBUG=1
+DJANGO_SECRET_KEY=only-for-my-computer
+```
+
+Τρέξε `python manage.py test` και `runserver`. Όλα πρέπει να δουλεύουν όπως πριν.
+
+> Το `.env` **δεν** μπαίνει ποτέ στο git. Το έχουμε ήδη στο `.gitignore`. Αν ανέβει κατά λάθος, δεν αρκεί να το σβήσεις: το κλειδί έχει διαρρεύσει και πρέπει να το αλλάξεις.
+
+## Βήμα 3: Docker
+
+Αν δεν έχεις δει ποτέ Docker, κάνε πρώτα το μάθημα Docker Foundations. Με δύο λόγια: το `Dockerfile` είναι η συνταγή για ένα «κουτί» που έχει μέσα την εφαρμογή σου και ό,τι χρειάζεται για να τρέξει.
+
+```dockerfile title="Dockerfile"
+FROM python:3.13-slim
+
+ENV PYTHONUNBUFFERED=1
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+RUN DJANGO_SECRET_KEY=only-for-build python manage.py collectstatic --noinput
+
+RUN useradd --create-home app && mkdir -p media && chown -R app:app media
+USER app
+
+CMD ["gunicorn", "config.wsgi", "--bind", "0.0.0.0:8000", "--workers", "3"]
+```
+
+Το `USER app` σημαίνει ότι η εφαρμογή δεν τρέχει ως διαχειριστής. Αν κάποιος βρει κενό, θα έχει λιγότερα δικαιώματα.
+
+```txt title=".dockerignore"
+.git
+.venv
+.env*
+__pycache__
+db.sqlite3
+media
+staticfiles
+```
+
+Το `compose.yaml` ενώνει τα τρία κομμάτια:
+
+```yaml title="compose.yaml"
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: blog
+      POSTGRES_USER: blog
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Βάλε POSTGRES_PASSWORD στο .env}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blog"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  web:
+    build: .
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Βάλε DJANGO_SECRET_KEY στο .env}
+      DJANGO_ALLOWED_HOSTS: ${SITE_DOMAIN:-localhost}
+      DATABASE_URL: postgres://blog:${POSTGRES_PASSWORD}@db:5432/blog
+      EMAIL_HOST: ${EMAIL_HOST:-}
+      EMAIL_USER: ${EMAIL_USER:-}
+      EMAIL_PASSWORD: ${EMAIL_PASSWORD:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+    volumes:
+      - media:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - media:/srv/media:ro
+      - caddy_data:/data
+    depends_on:
+      - web
+    restart: unless-stopped
+
+volumes:
+  db_data:
+  media:
+  caddy_data:
+```
+
+Τα `volumes` είναι ο χώρος που **επιβιώνει** όταν ξαναφτιάχνεις τα κουτιά: η βάση, οι φωτογραφίες, τα πιστοποιητικά. Χωρίς αυτά θα τα έχανες σε κάθε αναβάθμιση.
+
+```txt title="Caddyfile"
+{$SITE_DOMAIN} {
+    handle_path /media/* {
+        root * /srv/media
+        file_server
+    }
+    handle {
+        reverse_proxy web:8000
+    }
+}
+```
+
+Ο **Caddy** κάνει δύο δουλειές: σερβίρει τις φωτογραφίες των χρηστών και βγάζει μόνος του πιστοποιητικό HTTPS για το domain σου.
+
+## Βήμα 4: Ξεκίνα
+
+Στον server χρειάζεσαι Docker, τον κώδικά σου από το git, και ένα domain που δείχνει στη διεύθυνση του server. Φτιάξε εκεί **νέο** `.env`:
+
+```txt title="Το .env του server"
+DJANGO_SECRET_KEY=<μεγάλο τυχαίο κλειδί>
+POSTGRES_PASSWORD=<τυχαίος κωδικός, μόνο γράμματα και αριθμοί>
+SITE_DOMAIN=blog.example.com
+```
+
+Αν έχεις πάροχο email, πρόσθεσε και τα `EMAIL_HOST`, `EMAIL_USER`, `EMAIL_PASSWORD` και `EMAIL_FROM`.
+
+Τυχαίες τιμές φτιάχνεις με αυτή την εντολή, μία φορά για το καθένα:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Και μετά:
+
+```bash
+docker compose build
+docker compose up -d db
+docker compose run --rm web python manage.py migrate
+docker compose run --rm web python manage.py createsuperuser
+docker compose up -d
+docker compose logs -f web
+```
+
+Με τη σειρά: φτιάχνεις το κουτί, ξεκινάς τη βάση, δημιουργείς τους πίνακες, φτιάχνεις διαχειριστή, ξεκινάς τα πάντα και βλέπεις τι γράφει το Django.
+
+Θέλεις πρόβα στον υπολογιστή σου; Μην πειράξεις το τοπικό σου `.env`. Φτιάξε ένα `.env.local-docker` με τις δύο πρώτες τιμές, χωρίς `SITE_DOMAIN`, και βάλε σε κάθε εντολή `docker compose --env-file .env.local-docker ...`. Άνοιξε το `https://localhost`. Ο browser θα προειδοποιήσει για το πιστοποιητικό, και είναι φυσιολογικό σε τοπική δοκιμή.
+
+## Βήμα 5: Πριν το δώσεις σε κόσμο
+
+```bash
+docker compose run --rm web python manage.py check --deploy
+```
+
+Το Django ελέγχει τις ρυθμίσεις ασφαλείας. Δύο μηνύματα είναι αναμενόμενα:
+
+- **`security.W004` (HSTS)**: μια ρύθμιση που λέει στους browsers «μόνο HTTPS από εδώ και πέρα». Βάλε το `SECURE_HSTS_SECONDS` **αφού** βεβαιωθείς ότι το HTTPS δουλεύει σωστά, γιατί δεν αναιρείται αμέσως.
+- **`mail.E001`**: δεν έχεις ρυθμίσει πάροχο email. Όσο υπάρχει, οι χρήστες δεν μπορούν να κάνουν επαναφορά κωδικού.
+
+Οτιδήποτε άλλο εμφανιστεί, διόρθωσέ το πριν συνεχίσεις.
+
+- [ ] Άνοιξε μια διεύθυνση που δεν υπάρχει. Βλέπεις απλή σελίδα 404 και **όχι** την κίτρινη.
+- [ ] Ανέβασε φωτογραφία προφίλ και δες ότι εμφανίζεται.
+- [ ] Τρέξε `docker compose restart` και δες ότι τα δεδομένα υπάρχουν ακόμα.
+- [ ] Πάρε αντίγραφο της βάσης και κράτα το **εκτός** του server.
+
+```bash
+docker compose exec -T db pg_dump -U blog blog > backup.sql
+```
+
+Για κάθε νέα έκδοση:
+
+```bash
+git pull
+docker compose build
+docker compose run --rm web python manage.py migrate
+docker compose up -d
+```
+
+# Μέρος Β: Το δικό σου project
+
+Φτιάξε από **κενό φάκελο** ένα μικρό site αγγελιών. Διάλεξε αυτό και όχι άλλο blog, για να μην μπορείς να αντιγράψεις. Μπορείς όμως να ανοίγεις τα μαθήματα όποτε κολλάς.
+
+## Τι πρέπει να κάνει
+
+- Ο επισκέπτης βλέπει αγγελίες, ψάχνει και φιλτράρει ανά κατηγορία και τιμή.
+- Ο συνδεδεμένος χρήστης ανεβάζει αγγελία με φωτογραφία, και αλλάζει ή σβήνει **μόνο** τις δικές του.
+- Μπορεί να στείλει μήνυμα στον πωλητή. Το μήνυμα το βλέπουν **μόνο** οι δύο τους.
+- Ο πωλητής σημειώνει μια αγγελία ως «πουλήθηκε» και αυτή φεύγει από τη λίστα.
+- Ο διαχειριστής εγκρίνει τις νέες αγγελίες από το admin πριν φανούν.
+
+## Τα δεδομένα
+
+Προσπάθησε πρώτα μόνος σου σε χαρτί: ποιοι πίνακες, ποιες συνδέσεις; Μετά σύγκρινε:
+
+<details>
+<summary>Μια πιθανή λύση για τα models</summary>
+
+```txt
+Category : name (μοναδικό)
+Listing  : title, description, price, photo, category → Category,
+           seller → User, status (pending / active / sold), created_at
+Message  : listing → Listing, sender → User, recipient → User,
+           body, created_at
+```
+
+- Για την τιμή χρησιμοποίησε `DecimalField` και **ποτέ** `FloatField`. Τα float κάνουν μικρά λάθη στρογγυλοποίησης, απαράδεκτα για χρήματα.
+- Για το `status` δες το `models.TextChoices`: μια λίστα με επιτρεπτές τιμές.
+
+</details>
+
+## Η σειρά της δουλειάς
+
+Μην τα φτιάξεις όλα μαζί. Κάθε στάδιο τελειώνει με κάτι που **δουλεύει**, και ένα commit στο git.
+
+| Στάδιο | Τι φτιάχνεις | Μάθημα |
+|---|---|---|
+| 1 | venv, project, custom user, git | Foundations, Models |
+| 2 | Models, migrations, admin με έγκριση | Models, Admin |
+| 3 | Λίστα, λεπτομέρεια, base template, CSS | Views, Templates |
+| 4 | Εγγραφή, login, logout | Auth |
+| 5 | Δημιουργία, αλλαγή, διαγραφή με ιδιοκτησία | Forms, CRUD |
+| 6 | Φωτογραφίες | File Uploads |
+| 7 | Αναζήτηση, φίλτρα, pagination, μηνύματα | CRUD, Advanced ORM |
+| 8 | Tests για δικαιώματα και κανόνες | Testing |
+| 9 | API μόνο για ανάγνωση | REST APIs |
+| 10 | Deployment | Μέρος Α |
+
+Γράψε τα tests δικαιωμάτων **μαζί** με τα στάδια 5 και 7 και μην τα αφήσεις για το τέλος.
+
+## Πότε είναι έτοιμο
+
+- [ ] Κάποιος άλλος το στήνει στον υπολογιστή του ακολουθώντας μόνο το README σου.
+- [ ] Κανείς δεν βλέπει μήνυμα που δεν τον αφορά, ούτε αλλάζοντας το id στο URL.
+- [ ] Μια αγγελία που δεν εγκρίθηκε δεν φαίνεται πουθενά: λίστα, αναζήτηση, απευθείας URL, API.
+- [ ] Η λίστα κάνει τον ίδιο αριθμό queries με 5 και με 100 αγγελίες.
+- [ ] Υπάρχουν τουλάχιστον 15 tests και περνούν όλα.
+- [ ] Δεν υπάρχει κανένα μυστικό στο git.
+
+## Τι να μάθεις μετά
+
+Με αυτή τη σειρά, και μόνο όταν το χρειαστείς:
+
+1. **Email**: επιβεβαίωση λογαριασμού μετά την εγγραφή.
+2. **Caching**: κράτα έτοιμο το αποτέλεσμα μιας αργής σελίδας.
+3. **Background tasks** (π.χ. Celery): βαριές δουλειές εκτός request, όπως μαζικά emails. Την ιδέα θα τη βρεις στο μάθημα της Python για async και jobs.
+4. **Signals**: κώδικας που τρέχει αυτόματα όταν αποθηκεύεται κάτι. Χρησιμοποίησέ τα με μέτρο, γιατί κρύβουν το τι συμβαίνει. Συνήθως αρκεί μια function στο `services.py`.
+5. **Async views και WebSockets**: για chat και ζωντανές ενημερώσεις.
+
+## Πώς απαντάς στη συνέντευξη
+
+«How do you deploy a Django application?»
+
+> I containerise it and run it with Gunicorn behind a reverse proxy that terminates HTTPS, with PostgreSQL as the database. Configuration and secrets come from environment variables, `DEBUG` defaults to off and `ALLOWED_HOSTS` is explicit. Static files are collected at build time and served by WhiteNoise; user uploads live on a persistent volume or object storage. Migrations run as a separate release step, I run `check --deploy`, and I keep off-site backups that I have actually tried to restore.
+
+<Flashcards
+  title="Deployment — κάρτες επανάληψης"
+  cards={[
+    {
+      question: "Γιατί όχι runserver σε πραγματικό site;",
+      answer: "Είναι εργαλείο ανάπτυξης: δεν έχει ελεγχθεί για ασφάλεια ούτε αντέχει πραγματική κίνηση. Χρησιμοποιούμε Gunicorn."
+    },
+    {
+      question: "Τι κάνει το collectstatic;",
+      answer: "Μαζεύει τα static αρχεία όλων των apps στον φάκελο STATIC_ROOT, για να τα σερβίρει το WhiteNoise ή ο web server."
+    },
+    {
+      question: "Γιατί το DEBUG πρέπει να είναι False από προεπιλογή;",
+      answer: "Αν ξεχάσεις τη ρύθμιση στον server, το λάθος είναι ακίνδυνο. Το αντίθετο θα αποκάλυπτε κώδικα και ρυθμίσεις."
+    },
+    {
+      question: "Τι κάνεις αν ανέβει ένα μυστικό στο git;",
+      answer: "Το αλλάζεις αμέσως. Αν απλώς το σβήσεις, υπάρχει ακόμα στο ιστορικό."
+    },
+    {
+      question: "Γιατί χρειάζονται volumes στο Docker;",
+      answer: "Για να μη χάνονται η βάση και τα αρχεία των χρηστών όταν ξαναφτιάχνεται το container."
+    }
+  ]}
+/>
+
+<Exercise
+  question="Στον server ανοίγεις λάθος URL και βλέπεις την κίτρινη σελίδα του Django με όλα τα URLs σου. Τι σημαίνει;"
+  options={[
+    "Είναι φυσιολογικό, έτσι μοιάζει το 404.",
+    "Τρέχει με DEBUG = True. Το κλείνω αμέσως, γιατί αποκαλύπτει εσωτερικές πληροφορίες.",
+    "Λείπει το collectstatic."
+  ]}
+  correctOptionIndex={1}
+  explanation="Σωστά. Σε production ο επισκέπτης βλέπει μια απλή σελίδα σφάλματος και οι λεπτομέρειες πάνε στα logs."
+/>
+
+<TrainingLab
+  title="Από κενό φάκελο σε δημόσιο site"
+  scenario="Ολοκλήρωσε το site αγγελιών και δώσ' το σε έναν φίλο να το χρησιμοποιήσει."
+  outcomes={[
+    "Να σχεδιάζεις models από μια περιγραφή.",
+    "Να ολοκληρώνεις μια εφαρμογή σε μικρά στάδια.",
+    "Να την ανεβάζεις με ασφάλεια."
+  ]}
+  steps={[
+    "Σχεδίασε τα models στο χαρτί πριν γράψεις κώδικα.",
+    "Ακολούθησε τα δέκα στάδια με ένα commit στο καθένα.",
+    "Γράψε README με οδηγίες εγκατάστασης.",
+    "Ανέβασέ το και πέρασε τη λίστα ελέγχου.",
+    "Ζήτησε από έναν φίλο να προσπαθήσει να δει ή να αλλάξει κάτι που δεν του ανήκει."
+  ]}
+  checkpoints={[
+    "Όλα τα σημεία του «Πότε είναι έτοιμο» ισχύουν.",
+    "Εξηγείς κάθε αρχείο του project χωρίς σημειώσεις.",
+    "Έχεις δοκιμάσει να επαναφέρεις ένα αντίγραφο της βάσης."
+  ]}
+  mistakes={[
+    "Να ξεκινάς από την εμφάνιση αντί για τα models.",
+    "Να αφήνεις τα tests για το τέλος.",
+    "Να αντιγράφεις κώδικα που δεν μπορείς να εξηγήσεις."
+  ]}
+  mastery="Το track ολοκληρώθηκε όταν μια εφαρμογή που σχεδίασες εσύ τρέχει σε δημόσια διεύθυνση, και μπορείς να εξηγήσεις κάθε απόφαση."
+/>

@@ -1,167 +1,371 @@
 # Authentication & Permissions
 
-Το Django έρχεται με πλήρες auth system: users, login/logout, password hashing, permissions και groups — έτοιμα στο `django.contrib.auth`. Δεν χτίζεις τίποτα από το μηδέν.
+Στη φόρμα του προηγούμενου μαθήματος δανειστήκαμε το login του admin. Τώρα το blog αποκτά δικό του: εγγραφή, είσοδο, έξοδο και κανόνες για το ποιος επιτρέπεται να κάνει τι.
 
-## Authentication vs authorization
+## Τι θα μπορείς στο τέλος
 
-- **Authentication**: *ποιος είσαι;* (login).
-- **Authorization / permissions**: *τι επιτρέπεται να κάνεις;*
+- να προσθέτεις login, logout και εγγραφή,
+- να κλειδώνεις σελίδες για μη συνδεδεμένους,
+- να δίνεις δικαιώματα με groups,
+- να εξηγείς τη διαφορά authentication και authorization.
 
-## Το User model
+## Δύο διαφορετικές ερωτήσεις
 
-```python
-from django.contrib.auth.models import User
+- **Authentication**: *ποιος είσαι;* Απαντιέται με το login.
+- **Authorization**: *τι επιτρέπεται να κάνεις;* Απαντιέται με permissions.
 
-user = User.objects.create_user(username="anna", password="secret")  # hashes αυτόματα
-user.check_password("secret")   # True
-user.is_authenticated           # στα views
-user.is_staff                   # πρόσβαση στο admin
-user.is_superuser
+Σε ένα ξενοδοχείο, στη ρεσεψιόν δείχνεις ταυτότητα (authentication). Η κάρτα που παίρνεις ανοίγει μόνο το δικό σου δωμάτιο (authorization).
+
+## Πώς σε θυμάται το site
+
+Κάθε request είναι ανεξάρτητο. Ο server δεν θυμάται μόνος του ότι συνδέθηκες πριν λίγο. Γι' αυτό:
+
+1. Στέλνεις όνομα και κωδικό.
+2. Το Django τα ελέγχει και ανοίγει ένα **session** στη βάση.
+3. Ο browser κρατά ένα **cookie** με τον αριθμό του session και το στέλνει σε κάθε request.
+4. Έτσι σε κάθε view υπάρχει έτοιμο το `request.user`.
+
+Αν δεν έχει συνδεθεί κανείς, το `request.user` είναι ένας «ανώνυμος» χρήστης και το `request.user.is_authenticated` είναι `False`.
+
+## Βήμα 1: Έτοιμο login και logout
+
+Το Django έχει έτοιμα views για login, logout και αλλαγή κωδικού. Θα προσθέσουμε και δική μας σελίδα εγγραφής:
+
+```python title="config/urls.py"
+from django.contrib import admin
+from django.urls import include, path
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("accounts/", include("accounts.urls")),
+    path("accounts/", include("django.contrib.auth.urls")),
+    path("", include("blog.urls")),
+]
 ```
 
-Το `create_user` κάνει **hash** τον κωδικό αυτόματα (PBKDF2). Ποτέ δεν αποθηκεύεις plaintext.
+Πες στο Django πού να στέλνει τον χρήστη. Τα ονόματα είναι αυτά που δώσαμε στα `path`:
 
-## Login / logout
+```python title="config/settings.py — πρόσθεσε στο τέλος"
+LOGIN_URL = "login"
+LOGIN_REDIRECT_URL = "post_list"
+LOGOUT_REDIRECT_URL = "post_list"
+```
 
-```python
-from django.contrib.auth import authenticate, login, logout
+Το έτοιμο login ψάχνει ένα template με **αυτό ακριβώς** το όνομα:
 
-def login_view(request):
+```html title="templates/registration/login.html"
+{% extends "base.html" %}
+
+{% block title %}Είσοδος{% endblock %}
+
+{% block content %}
+  <h1>Είσοδος</h1>
+  <form method="post">
+    {% csrf_token %}
+    {{ form }}
+    <input type="hidden" name="next" value="{{ next }}">
+    <button>Είσοδος</button>
+  </form>
+  <p>Δεν έχεις λογαριασμό; <a href="{% url 'signup' %}">Κάνε εγγραφή</a></p>
+{% endblock %}
+```
+
+Το κρυφό πεδίο `next` θυμάται ποια σελίδα ήθελε ο χρήστης πριν τον στείλουμε στο login, ώστε να επιστρέψει εκεί.
+
+## Βήμα 2: Εγγραφή
+
+Υπάρχει και έτοιμη φόρμα δημιουργίας χρήστη. Πρέπει μόνο να της πούμε ότι έχουμε δικό μας `User`:
+
+```python title="accounts/forms.py"
+from django.contrib.auth.forms import UserCreationForm
+
+from .models import User
+
+
+class SignupForm(UserCreationForm):
+    class Meta(UserCreationForm.Meta):
+        model = User
+        fields = ("username", "email")
+```
+
+```python title="accounts/views.py"
+from django.contrib.auth import login
+from django.shortcuts import redirect, render
+
+from .forms import SignupForm
+
+
+def signup(request):
     if request.method == "POST":
-        user = authenticate(
-            request,
-            username=request.POST["username"],
-            password=request.POST["password"],
-        )
-        if user is not None:
-            login(request, user)              # ξεκινά session
-            return redirect("dashboard")
-    return render(request, "registration/login.html")
-
-def logout_view(request):
-    logout(request)
-    return redirect("login")
+        form = SignupForm(request.POST)
+        if form.is_valid():
+            user = form.save()
+            login(request, user)
+            return redirect("post_list")
+    else:
+        form = SignupForm()
+    return render(request, "accounts/signup.html", {"form": form})
 ```
 
-Το `authenticate` ελέγχει credentials· το `login` ξεκινά το session. Από εκεί, το `request.user` είναι ο συνδεδεμένος χρήστης σε κάθε request.
+Είναι το ίδιο σχήμα που έμαθες στις φόρμες. Το `login(request, user)` ανοίγει το session, ώστε ο νέος χρήστης να μη χρειαστεί να συνδεθεί ξανά.
 
-## Προστασία views
+```python title="accounts/urls.py"
+from django.urls import path
 
-```python
+from . import views
+
+urlpatterns = [
+    path("signup/", views.signup, name="signup"),
+]
+```
+
+```html title="accounts/templates/accounts/signup.html"
+{% extends "base.html" %}
+
+{% block title %}Εγγραφή{% endblock %}
+
+{% block content %}
+  <h1>Εγγραφή</h1>
+  <form method="post">
+    {% csrf_token %}
+    {{ form }}
+    <button>Εγγραφή</button>
+  </form>
+{% endblock %}
+```
+
+### Πού πάει ο κωδικός;
+
+Το Django **δεν** αποθηκεύει τον κωδικό. Αποθηκεύει ένα **hash**: ένα «αποτύπωμα» από το οποίο δεν μπορείς να βρεις τον αρχικό. Στο login φτιάχνει ξανά το αποτύπωμα και τα συγκρίνει. Ακόμα κι αν κλαπεί η βάση, οι κωδικοί δεν διαβάζονται απευθείας.
+
+> Στον κώδικα χρησιμοποίησε πάντα `User.objects.create_user(...)` ή `user.set_password(...)`. Το `User.objects.create(password="...")` θα αποθήκευε τον κωδικό όπως είναι, και το login δεν θα δούλευε.
+
+## Βήμα 3: Μενού που ξέρει ποιος είσαι
+
+Μέσα σε κάθε template υπάρχει έτοιμη η μεταβλητή `user`:
+
+```html title="templates/base.html"
+{% load static %}
+<!DOCTYPE html>
+<html lang="el">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Το blog μου{% endblock %}</title>
+    <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  </head>
+  <body>
+    <nav>
+      <a href="{% url 'post_list' %}">Posts</a>
+      {% if perms.blog.change_post %}
+        <a href="{% url 'draft_list' %}">Πρόχειρα όλων</a>
+      {% endif %}
+      {% if user.is_authenticated %}
+        <a href="{% url 'post_create' %}">Νέο post</a>
+        <span>Γεια σου, {{ user.username }}</span>
+        <form method="post" action="{% url 'logout' %}">
+          {% csrf_token %}
+          <button>Έξοδος</button>
+        </form>
+      {% else %}
+        <a href="{% url 'login' %}">Είσοδος</a>
+        <a href="{% url 'signup' %}">Εγγραφή</a>
+      {% endif %}
+    </nav>
+    <main>
+      {% for message in messages %}
+        <p class="message {{ message.tags }}">{{ message }}</p>
+      {% endfor %}
+      {% block content %}{% endblock %}
+    </main>
+  </body>
+</html>
+```
+
+> **Η έξοδος είναι φόρμα και όχι link.** Από το Django 5 το logout δέχεται μόνο POST. Με απλό link θα πάρεις σφάλμα **405**. Παλιότεροι οδηγοί στο internet δείχνουν ακόμα link.
+
+Το `perms.blog.change_post` και το `draft_list` τα φτιάχνουμε αμέσως τώρα.
+
+## Βήμα 4: Permissions
+
+Για κάθε model το Django φτιάχνει αυτόματα τέσσερα δικαιώματα. Για το `Post`:
+
+`blog.add_post`, `blog.change_post`, `blog.delete_post`, `blog.view_post`
+
+Θα φτιάξουμε μια σελίδα με τα πρόχειρα **όλων**, μόνο για συντάκτες:
+
+```python title="blog/views.py"
+from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
+from django.shortcuts import get_object_or_404, redirect, render
+
+from .forms import PostForm
+from .models import Post
+
+
+def post_list(request):
+    query = request.GET.get("q", "")
+    posts = Post.objects.filter(published=True).select_related("author")
+    if query:
+        posts = posts.filter(title__icontains=query)
+    return render(request, "blog/post_list.html", {"posts": posts, "query": query})
+
+
+def post_detail(request, pk):
+    post = get_object_or_404(Post, pk=pk, published=True)
+    return render(request, "blog/post_detail.html", {"post": post})
+
 
 @login_required
-def dashboard(request):
-    return render(request, "dashboard.html")
-
-@permission_required("blog.add_post", raise_exception=True)
 def post_create(request):
-    ...
+    if request.method == "POST":
+        form = PostForm(request.POST)
+        if form.is_valid():
+            post = form.save(commit=False)
+            post.author = request.user
+            post.save()
+            form.save_m2m()
+            messages.success(request, "Το post αποθηκεύτηκε.")
+            return redirect("post_list")
+    else:
+        form = PostForm()
+    return render(request, "blog/post_form.html", {"form": form})
+
+
+@login_required
+@permission_required("blog.change_post", raise_exception=True)
+def draft_list(request):
+    drafts = Post.objects.filter(published=False).select_related("author")
+    return render(request, "blog/draft_list.html", {"drafts": drafts})
 ```
 
-```python
-# class-based views
-from django.contrib.auth.mixins import LoginRequiredMixin
+- Το `@login_required` δεν χρειάζεται πια `login_url`, γιατί ορίσαμε το `LOGIN_URL`.
+- Στο `draft_list` υπάρχουν δύο έλεγχοι με τη σειρά. Μη συνδεδεμένος: πήγαινε στο login. Συνδεδεμένος χωρίς δικαίωμα: **403 Forbidden**.
 
-class DashboardView(LoginRequiredMixin, ListView):
-    ...
+```python title="blog/urls.py"
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    path("posts/", views.post_list, name="post_list"),
+    path("posts/new/", views.post_create, name="post_create"),
+    path("posts/<int:pk>/", views.post_detail, name="post_detail"),
+    path("drafts/", views.draft_list, name="draft_list"),
+]
 ```
 
-Το `@login_required` (FBV) ή `LoginRequiredMixin` (CBV) μπλοκάρει μη-συνδεδεμένους και τους στέλνει στο login.
+```html title="blog/templates/blog/draft_list.html"
+{% extends "base.html" %}
 
-## Permissions & groups
+{% block title %}Πρόχειρα{% endblock %}
 
-Το Django φτιάχνει **αυτόματα** permissions για κάθε model (`add`, `change`, `delete`, `view`):
-
-```python
-user.has_perm("blog.change_post")        # έλεγχος
-user.user_permissions.add(permission)    # ανάθεση
-
-# groups: σύνολα permissions (ρόλοι)
-from django.contrib.auth.models import Group
-editors = Group.objects.create(name="Editors")
-editors.permissions.add(...)
-user.groups.add(editors)                 # ο χρήστης κληρονομεί τα perms του group
+{% block content %}
+  <h1>Πρόχειρα όλων</h1>
+  <ul>
+    {% for post in drafts %}
+      <li>{{ post.title }} — {{ post.author.username }}</li>
+    {% empty %}
+      <li>Κανένα πρόχειρο.</li>
+    {% endfor %}
+  </ul>
+{% endblock %}
 ```
 
-Τα **groups** είναι ρόλοι: αντί να δίνεις permissions ένα-ένα σε κάθε χρήστη, τα ομαδοποιείς (Editors, Moderators) και βάζεις χρήστες σε group.
+## Βήμα 5: Groups, δηλαδή ρόλοι
 
-## Στο template
+Αν έχεις δέκα συντάκτες, δεν δίνεις δικαιώματα έναν-έναν. Φτιάχνεις ένα **group**:
 
-```html
-{% if user.is_authenticated %}
-    Γεια, {{ user.username }} — <a href="{% url 'logout' %}">Έξοδος</a>
-{% else %}
-    <a href="{% url 'login' %}">Είσοδος</a>
-{% endif %}
+1. Στο admin άνοιξε **Ομάδες** (Groups) και πρόσθεσε μία με όνομα `Editors`.
+2. Δώσε της το δικαίωμα «Can change post».
+3. Άνοιξε έναν χρήστη και βάλ' τον στην ομάδα.
 
-{% if perms.blog.add_post %}
-    <a href="{% url 'post_create' %}">Νέο post</a>
-{% endif %}
-```
+Τώρα αυτός ο χρήστης βλέπει το link «Πρόχειρα όλων». Ένας νέος συντάκτης αύριο χρειάζεται μόνο να μπει στην ομάδα.
+
+> Για να δοκιμάσεις δικαιώματα συνδέσου με **απλό** χρήστη. Ο superuser περνά όλους τους ελέγχους, οπότε με αυτόν δεν θα δεις ποτέ λάθος.
+
+## Το κρυμμένο link δεν είναι προστασία
+
+Το `{% if perms... %}` στο template κρύβει απλώς ένα link. Όποιος ξέρει τη διεύθυνση μπορεί να τη γράψει μόνος του. **Ο πραγματικός έλεγχος γίνεται πάντα στο view.** Το template είναι για ευκολία, το view για ασφάλεια.
+
+Λείπει ακόμα κάτι: το `change_post` λέει «μπορεί να αλλάζει posts» γενικά, **όλων**. Το «μπορεί να αλλάζει μόνο τα **δικά του**» είναι το επόμενο μάθημα.
+
+## Αν κάτι δεν δουλεύει
+
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| `405 Method Not Allowed` στο logout | Έβαλες link και όχι φόρμα με POST |
+| `TemplateDoesNotExist: registration/login.html` | Λάθος όνομα ή φάκελος του template |
+| `Manager isn't available; 'auth.User' has been swapped` | Χρησιμοποιείς τον έτοιμο `User` αντί για τον δικό σου από το `accounts.models` |
+| Το login απορρίπτει σωστό κωδικό | Ο χρήστης φτιάχτηκε με `create()` αντί για `create_user()` |
 
 ## Πώς απαντάς στη συνέντευξη
 
-«How does Django handle auth and permissions?»
+«How does Django handle authentication and permissions?»
 
-> Django ships a full auth system in `django.contrib.auth`. `create_user` hashes passwords with PBKDF2, `authenticate` checks credentials and `login` starts the session, so `request.user` is available everywhere. I protect views with `@login_required` / `LoginRequiredMixin` and check authorization with `@permission_required` or `has_perm`. Django auto-creates add/change/delete/view permissions per model, and I组 group them into roles like "Editors" so users inherit permissions from a group instead of being assigned each one individually. Templates gate UI with `user.is_authenticated` and `perms`.
+> Django ships a full auth system. Passwords are stored as salted hashes, login creates a session, and `request.user` is available in every view through middleware. I use the built-in login and logout views, protect pages with `login_required` or `LoginRequiredMixin`, and check authorization with `permission_required`. Django creates add, change, delete and view permissions per model, and I assign them through groups that act as roles. Hiding a link in a template is only UX; the real check is always in the view.
 
 <Flashcards
-  title="Django auth — interview drills"
+  title="Django auth — κάρτες επανάληψης"
   cards={[
     {
-      question: "Authentication vs permissions στο Django;",
-      answer: "Authentication: ΠΟΙΟΣ είσαι — authenticate() + login() ξεκινά session, request.user. Permissions (authorization): ΤΙ μπορείς — has_perm('app.action'), @permission_required. Πρώτα authenticate, μετά check permission."
+      question: "Authentication ή authorization;",
+      answer: "Authentication: ποιος είσαι (login). Authorization: τι επιτρέπεται να κάνεις (permissions)."
     },
     {
-      question: "Πώς αποθηκεύει το Django κωδικούς;",
-      answer: "Hashed με PBKDF2 (by default) μέσω create_user()/set_password(). check_password() κάνει το verify. ΠΟΤΕ plaintext. Δεν γράφεις εσύ hashing — το auth system το κάνει."
+      question: "Πώς αποθηκεύονται οι κωδικοί;",
+      answer: "Ως hash, ένα αποτύπωμα που δεν γυρίζει πίσω στον αρχικό κωδικό. Το κάνουν το create_user() και το set_password()."
     },
     {
-      question: "Τι κάνουν τα @login_required και permissions;",
-      answer: "@login_required (FBV) / LoginRequiredMixin (CBV): μπλοκάρει μη-συνδεδεμένους → redirect σε login. @permission_required('app.perm') / has_perm: ελέγχει συγκεκριμένη άδεια. Το Django φτιάχνει auto add/change/delete/view perms ανά model."
+      question: "Πώς σε θυμάται το site ανάμεσα σε δύο requests;",
+      answer: "Με session στη βάση και ένα cookie στον browser που στέλνει τον αριθμό του session κάθε φορά."
     },
     {
       question: "Τι είναι τα groups;",
-      answer: "Σύνολα permissions = ρόλοι (Editors, Moderators). Αντί να αναθέτεις perms ένα-ένα σε κάθε χρήστη, τα ομαδοποιείς σε group και βάζεις χρήστες στο group — κληρονομούν όλα τα perms του."
+      answer: "Ρόλοι. Δίνεις permissions μία φορά στην ομάδα και τα αποκτούν όλοι όσοι ανήκουν σε αυτή."
+    },
+    {
+      question: "Γιατί δεν αρκεί να κρύψεις το link στο template;",
+      answer: "Γιατί η διεύθυνση μπορεί να γραφτεί με το χέρι. Ο έλεγχος πρέπει να γίνεται στο view."
     }
   ]}
 />
 
 <Exercise
-  question="Θες πολλοί χρήστες να μοιράζονται το ίδιο σύνολο δικαιωμάτων (ρόλος 'Editor'). Τι χρησιμοποιείς;"
+  question="Ένας συνδεδεμένος χρήστης χωρίς το δικαίωμα change_post ανοίγει το /drafts/. Τι θα δει;"
   options={[
-    "Δίνεις τα permissions ένα-ένα σε κάθε χρήστη.",
-    "Φτιάχνεις ένα Group με τα permissions και βάζεις τους χρήστες σε αυτό.",
-    "Τους κάνεις όλους superuser."
+    "Τη σελίδα login.",
+    "403 Forbidden: ξέρουμε ποιος είναι, αλλά δεν επιτρέπεται.",
+    "Τα πρόχειρα, αφού είναι συνδεδεμένος."
   ]}
   correctOptionIndex={1}
-  explanation="Σωστά. Τα groups είναι ρόλοι: ομαδοποιείς permissions μία φορά και οι χρήστες του group τα κληρονομούν."
+  explanation="Σωστά. Πέρασε τον έλεγχο ταυτότητας, απέτυχε στον έλεγχο δικαιώματος. Σε login θα πήγαινε μόνο αν δεν ήταν συνδεδεμένος."
 />
 
 <TrainingLab
-  title="Protected area με permissions"
-  scenario="Στήσε login/logout και προστάτεψε views ώστε μόνο συνδεδεμένοι να βλέπουν το dashboard και μόνο 'Editors' να δημιουργούν posts."
+  title="Τρεις ρόλοι, τρεις εμπειρίες"
+  scenario="Δοκίμασε το blog ως επισκέπτης, ως απλός χρήστης και ως Editor, και βεβαιώσου ότι ο καθένας βλέπει και κάνει μόνο όσα πρέπει."
   outcomes={[
-    "Να υλοποιείς login/logout με το auth system.",
-    "Να προστατεύεις views με login_required και permissions.",
-    "Να οργανώνεις δικαιώματα με groups."
+    "Να στήνεις πλήρη ροή εγγραφής, εισόδου και εξόδου.",
+    "Να δίνεις δικαιώματα μέσω groups.",
+    "Να ελέγχεις την πρόσβαση στο view."
   ]}
   steps={[
-    "Φτιάξε login/logout views (authenticate + login/logout).",
-    "Βάλε @login_required στο dashboard.",
-    "Δημιούργησε group 'Editors' με το permission blog.add_post.",
-    "Προστάτεψε το post_create με @permission_required και κρύψε το link με {% if perms %}."
+    "Κάνε εγγραφή με νέο χρήστη από το /accounts/signup/.",
+    "Φτιάξε το group Editors και βάλε μέσα έναν δεύτερο χρήστη.",
+    "Άνοιξε το /drafts/ ως επισκέπτης, ως απλός χρήστης και ως Editor και σημείωσε τι βλέπεις.",
+    "Πρόσθεσε στο μενού link για αλλαγή κωδικού (όνομα URL: password_change).",
+    "Δοκίμασε να ανοίξεις το /posts/new/ χωρίς login και δες αν επιστρέφεις εκεί μετά την είσοδο."
   ]}
   checkpoints={[
-    "Μη-συνδεδεμένος → redirect στο login.",
-    "Χρήστης χωρίς το perm δεν μπορεί να δημιουργήσει post.",
-    "Οι κωδικοί είναι hashed, ποτέ plaintext."
+    "Επισκέπτης: πηγαίνει στο login. Απλός χρήστης: 403. Editor: βλέπει τη λίστα.",
+    "Μετά το login επιστρέφεις στη σελίδα που ζήτησες.",
+    "Στη βάση ο κωδικός φαίνεται ως hash."
   ]}
   mistakes={[
-    "Να ελέγχεις μόνο στο template και όχι στο view (παρακάμπτεται).",
-    "Να αναθέτεις perms ένα-ένα αντί για group.",
-    "Να μπερδεύεις authentication με authorization."
+    "Να ελέγχεις δικαιώματα μόνο στο template.",
+    "Να δοκιμάζεις δικαιώματα με superuser.",
+    "Να φτιάχνεις χρήστες με create() αντί για create_user()."
   ]}
-  mastery="Το μάθημα έχει πετύχει όταν προστατεύεις σωστά ταυτότητα και δικαιώματα — server-side, με groups για ρόλους."
+  mastery="Το μάθημα έχει πετύχει όταν μπορείς να πεις για κάθε σελίδα ποιος μπαίνει, και πού ακριβώς ελέγχεται αυτό στον κώδικα."
 />

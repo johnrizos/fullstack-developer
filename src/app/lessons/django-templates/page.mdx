@@ -1,173 +1,240 @@
 # Templates & Static Files
 
-Τα Django templates παράγουν το HTML που βλέπει ο χρήστης. Η γλώσσα είναι σκόπιμα περιορισμένη — λογική παρουσίασης, όχι business logic — και κάνει αυτόματο escaping για ασφάλεια.
+Οι σελίδες του blog δουλεύουν, αλλά είναι γυμνές και κάθε μία ξεκινά από το μηδέν. Εδώ θα αποκτήσουν κοινό μενού και εμφάνιση, γραμμένα **μία φορά**.
 
-## Variables & escaping
+## Τι θα μπορείς στο τέλος
 
-```html
-<h1>{{ post.title }}</h1>
-<p>{{ post.author.username }}</p>   {# πρόσβαση σε attributes με τελεία #}
+- να έχεις μια κοινή «βάση» για όλες τις σελίδες,
+- να μορφοποιείς ημερομηνίες και κείμενα με filters,
+- να συνδέεις CSS και εικόνες,
+- να εξηγείς γιατί τα templates προστατεύουν από XSS.
 
-{# Django template comment — δεν εμφανίζεται #}
+## Τα τρία σύμβολα
+
+| Γράφεις | Σημαίνει |
+|---|---|
+| `{{ post.title }}` | Τύπωσε μια τιμή |
+| `{% if ... %}` | Κάνε κάτι: συνθήκη, επανάληψη, link |
+| `{# σημείωση #}` | Σχόλιο, δεν φτάνει στον browser |
+
+## Βήμα 1: Ένας κοινός φάκελος templates
+
+Το μενού δεν ανήκει μόνο στο blog, οπότε θα μπει σε φάκελο `templates` δίπλα στο `manage.py`. Το Django δεν κοιτάζει εκεί από μόνο του. Στο `config/settings.py` βρες το `TEMPLATES` και άλλαξε **μόνο** τη γραμμή `DIRS`:
+
+```python title="config/settings.py — μόνο το DIRS"
+"DIRS": [BASE_DIR / "templates"],
 ```
 
-Το `{{ }}` κάνει **αυτόματο HTML escaping** — input χρήστη σαν `<script>` εμφανίζεται ως κείμενο, όχι εκτελέσιμο. Είσαι XSS-safe by default.
+Χωρίς αυτή την αλλαγή θα πάρεις `TemplateDoesNotExist: base.html`.
 
-## Filters
+## Βήμα 2: Η βάση όλων των σελίδων
 
-```html
-{{ post.title|upper }}
-{{ post.body|truncatewords:30 }}
-{{ post.created_at|date:"d/m/Y" }}
-{{ price|floatformat:2 }}
-{{ name|default:"Ανώνυμος" }}
-{{ comment|linebreaks }}
-```
-
-Τα **filters** (με `|`) μετασχηματίζουν τιμές για εμφάνιση. Αλυσιδώνονται: `{{ value|lower|truncatewords:5 }}`.
-
-## Tags & control flow
-
-```html
-{% if posts %}
-    <ul>
-    {% for post in posts %}
-        <li class="{% cycle 'odd' 'even' %}">{{ post.title }}</li>
-    {% empty %}
-        <li>Δεν υπάρχουν posts.</li>
-    {% endfor %}
-    </ul>
-{% else %}
-    <p>Κενό.</p>
-{% endif %}
-```
-
-Το `{% for %}...{% empty %}` καλύπτει και την περίπτωση κενής λίστας σε ένα block.
-
-## Template inheritance — DRY layouts
-
-```html
-<!-- templates/base.html -->
+```html title="templates/base.html"
+{% load static %}
 <!DOCTYPE html>
-<html>
-<head><title>{% block title %}MyApp{% endblock %}</title></head>
-<body>
-    {% include "partials/nav.html" %}
+<html lang="el">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Το blog μου{% endblock %}</title>
+    <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  </head>
+  <body>
+    <nav>
+      <a href="{% url 'post_list' %}">Posts</a>
+    </nav>
     <main>
-        {% block content %}{% endblock %}
+      {% block content %}{% endblock %}
     </main>
-</body>
+  </body>
 </html>
 ```
 
-```html
-<!-- blog/templates/blog/post_list.html -->
+Τα `{% block %}` είναι **κενά** που θα συμπληρώσει κάθε σελίδα. Σαν έντυπη φόρμα: το πλαίσιο είναι τυπωμένο και εσύ γράφεις μόνο στα κενά.
+
+## Βήμα 3: Οι σελίδες συμπληρώνουν τα κενά
+
+Η λίστα αποκτά και φόρμα αναζήτησης, για το `?q=` του προηγούμενου μαθήματος:
+
+```html title="blog/templates/blog/post_list.html"
 {% extends "base.html" %}
 
-{% block title %}Posts{% endblock %}
+{% block title %}Όλα τα posts{% endblock %}
 
 {% block content %}
-    <h1>Όλα τα posts</h1>
+  <h1>Posts</h1>
+
+  <form method="get">
+    <input type="search" name="q" value="{{ query }}" aria-label="Αναζήτηση">
+    <button>Αναζήτηση</button>
+  </form>
+
+  {% for post in posts %}
+    {% include "blog/_post_card.html" %}
+  {% empty %}
+    <p>Δεν βρέθηκαν posts.</p>
+  {% endfor %}
 {% endblock %}
 ```
 
-- `{% block %}`: σημείο που μπορεί να γεμίσει/αντικαταστήσει το child.
-- `{% extends %}`: το child κληρονομεί το base.
-- `{% include %}`: ενσωματώνει ένα partial.
+```html title="blog/templates/blog/_post_card.html"
+<article class="card">
+  <h2><a href="{% url 'post_detail' post.pk %}">{{ post.title }}</a></h2>
+  <p class="meta">{{ post.author.username }} · {{ post.created_at|date:"d/m/Y" }}</p>
+  <p>{{ post.body|truncatewords:30 }}</p>
+</article>
+```
 
-Έτσι γράφεις header/footer **μία φορά** και τα μοιράζεσαι παντού.
+```html title="blog/templates/blog/post_detail.html"
+{% extends "base.html" %}
 
-## URLs & CSRF στα templates
+{% block title %}{{ post.title }}{% endblock %}
+
+{% block content %}
+  <h1>{{ post.title }}</h1>
+  <p class="meta">{{ post.author.username }} · {{ post.created_at|date:"d/m/Y H:i" }}</p>
+  {{ post.body|linebreaks }}
+
+  {% for tag in post.tags.all %}
+    <span class="tag">#{{ tag.name }}</span>
+  {% endfor %}
+
+  <h2>Σχόλια ({{ post.comments.count }})</h2>
+  {% for comment in post.comments.all %}
+    <p><strong>{{ comment.author.username }}</strong>: {{ comment.body }}</p>
+  {% empty %}
+    <p>Κανένα σχόλιο ακόμα.</p>
+  {% endfor %}
+{% endblock %}
+```
+
+- **`{% extends %}`**: «ξεκίνα από αυτή τη σελίδα». Μπαίνει **πρώτο** στο αρχείο.
+- **`{% block content %}`**: συμπλήρωσε το κενό με αυτό το όνομα.
+- **`{% include %}`**: βάλε εδώ ένα μικρό κομμάτι. Η κάρτα θα ξαναχρησιμοποιηθεί και σε άλλες σελίδες. Η κάτω παύλα στο `_post_card.html` είναι απλή συνήθεια που λέει «δεν είναι ολόκληρη σελίδα».
+
+> Ό,τι γράψεις **έξω** από block σε μια σελίδα που έχει `extends`, δεν εμφανίζεται πουθενά. Είναι το πιο συχνό «γιατί δεν φαίνεται;» των αρχαρίων.
+
+## Filters: μικρές αλλαγές στην εμφάνιση
+
+Ένα **filter** μπαίνει μετά από `|` και αλλάζει το πώς φαίνεται μια τιμή, όχι την ίδια την τιμή:
 
 ```html
-<a href="{% url 'post_detail' post.pk %}">Δες</a>
-
-<form method="post">
-    {% csrf_token %}   {# ΥΠΟΧΡΕΩΤΙΚΟ σε κάθε POST form #}
-    <input name="title">
-    <button>Αποθήκευση</button>
-</form>
+{{ post.title|upper }}                  {# κεφαλαία #}
+{{ post.body|truncatewords:30 }}        {# οι πρώτες 30 λέξεις #}
+{{ post.body|linebreaks }}              {# αλλαγές γραμμής σε παραγράφους #}
+{{ post.created_at|date:"d/m/Y" }}      {# 24/12/2026 #}
+{{ post.created_at|timesince }}         {# πριν από πόση ώρα #}
+{{ user.first_name|default:"φίλε" }}    {# αν είναι κενό, γράψε αυτό #}
 ```
 
-Το `{% csrf_token %}` βάζει το hidden CSRF token — χωρίς αυτό, τα POST forms απορρίπτονται (403).
+Μη βάλεις κενό γύρω από την άνω-κάτω τελεία: το `truncatewords: 30` βγάζει σφάλμα.
 
-## Static files (CSS/JS/images)
+Τα templates επίτηδες δεν επιτρέπουν πολλή λογική. Αν χρειάζεσαι υπολογισμό, κάν' τον στο view και στείλε το αποτέλεσμα.
 
-```html
-{% load static %}
-<link rel="stylesheet" href="{% static 'css/app.css' %}">
-<img src="{% static 'img/logo.png' %}" alt="Logo">
+## Βήμα 4: CSS και άλλα static files
+
+**Static files** είναι τα αρχεία που δεν αλλάζουν ανάλογα με τον χρήστη: CSS, JavaScript, λογότυπα. Πες στο Django πού θα είναι:
+
+```python title="config/settings.py — πρόσθεσε στο τέλος"
+STATICFILES_DIRS = [BASE_DIR / "static"]
 ```
 
-```python
-# settings.py
-STATIC_URL = "static/"
+```css title="static/css/app.css"
+body { font-family: system-ui, sans-serif; margin: 0; color: #1f2937; }
+nav { display: flex; gap: 1rem; align-items: center; padding: 1rem; background: #f3f4f6; }
+main { max-width: 44rem; margin: 0 auto; padding: 1rem; }
+.card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+.meta { color: #6b7280; font-size: 0.9rem; }
+.tag { background: #dbeafe; border-radius: 4px; padding: 0.1rem 0.4rem; }
+.errorlist, .message.error { color: #b91c1c; }
 ```
 
-Τα static αρχεία ζουν σε `static/` φακέλους. Σε production τρέχεις `collectstatic` για να τα μαζέψεις σε έναν φάκελο που σερβίρει ο web server.
+Στη βάση γράψαμε ήδη `{% load static %}` και `{% static 'css/app.css' %}`. Το πρώτο ενεργοποιεί την εντολή και το δεύτερο βρίσκει τη σωστή διεύθυνση του αρχείου.
+
+Αν η εμφάνιση δεν αλλάξει, κάνε σκληρό refresh με `Ctrl+F5`. Ο browser θυμάται το παλιό CSS.
+
+> **Static ή media;** Static είναι τα αρχεία **δικά σου**. Media είναι τα αρχεία που ανεβάζουν οι **χρήστες**. Για τα media έχουμε ξεχωριστό μάθημα.
+
+## Ασφάλεια: γιατί δεν τρέχει ο κώδικας ενός κακόβουλου
+
+Φαντάσου κάποιον που γράφει ως σχόλιο `<script>...</script>`. Αν έμπαινε όπως είναι στη σελίδα, θα έτρεχε στον browser κάθε επισκέπτη. Αυτή η επίθεση λέγεται **XSS**.
+
+Το `{{ }}` μετατρέπει αυτόματα τα επικίνδυνα σύμβολα σε απλό κείμενο. Ο επισκέπτης **βλέπει** τη λέξη `<script>`, δεν την εκτελεί. Λέγεται **auto-escaping**.
+
+Υπάρχει ένα filter, το `|safe`, που απενεργοποιεί την προστασία. **Ποτέ** μην το βάλεις σε κάτι που έγραψε χρήστης.
+
+## Αν κάτι δεν δουλεύει
+
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| `TemplateDoesNotExist: base.html` | Δεν άλλαξες το `DIRS` ή ο φάκελος δεν είναι δίπλα στο `manage.py` |
+| `Invalid block tag ... 'static'` | Λείπει το `{% load static %}` από **αυτό** το αρχείο |
+| Το περιεχόμενο δεν φαίνεται | Το έγραψες έξω από block |
+| Το CSS δεν φορτώνει | Λάθος φάκελος ή λείπει το `STATICFILES_DIRS` |
 
 ## Πώς απαντάς στη συνέντευξη
 
 «How do Django templates work?»
 
-> Django templates render HTML with a deliberately limited language — presentation logic only. `{{ }}` auto-escapes output, so views are XSS-safe by default, and filters like `truncatewords` or `date` format values for display. I keep things DRY with inheritance: a `base.html` defines `{% block %}` placeholders, child templates `{% extends %}` and fill them, and `{% include %}` pulls in partials. Forms need `{% csrf_token %}`, links use `{% url %}` so they don't break, and static assets load via `{% static %}` with `collectstatic` for production.
+> Templates render HTML with a deliberately limited language, so business logic stays in views. `{{ }}` auto-escapes values, which protects against XSS by default. I keep layouts DRY with inheritance: `base.html` defines blocks, pages extend it, and `include` pulls in small partials. Links use `{% url %}` and assets use `{% static %}`, with `collectstatic` gathering them for production.
 
 <Flashcards
-  title="Django templates — interview drills"
+  title="Django templates — κάρτες επανάληψης"
   cards={[
     {
-      question: "Είναι ασφαλή τα Django templates από XSS;",
-      answer: "Ναι, by default: το {{ }} κάνει αυτόματο HTML escaping, οπότε input χρήστη σαν <script> εμφανίζεται ως κείμενο. Παρακάμπτεις μόνο ρητά με το |safe filter ή {% autoescape off %} — και μόνο σε έμπιστο περιεχόμενο."
+      question: "extends, block, include: τι κάνει το καθένα;",
+      answer: "extends: ξεκινώ από μια άλλη σελίδα. block: κενό που συμπληρώνει κάθε σελίδα. include: βάζω εδώ ένα μικρό έτοιμο κομμάτι."
     },
     {
-      question: "extends/block/include;",
-      answer: "{% block %}: 'τρύπα' στο base που γεμίζει το child. {% extends 'base.html' %}: το child κληρονομεί το layout. {% include 'partial.html' %}: ενσωματώνει επαναχρησιμοποιήσιμο κομμάτι. Έτσι γράφεις header/footer μία φορά."
+      question: "Πώς προστατεύουν τα templates από XSS;",
+      answer: "Το {{ }} μετατρέπει τα σύμβολα της HTML σε απλό κείμενο. Η προστασία χάνεται μόνο αν βάλεις |safe."
     },
     {
-      question: "Τι είναι τα template filters;",
-      answer: "Μετασχηματισμοί τιμών για εμφάνιση με |: {{ x|upper }}, {{ body|truncatewords:30 }}, {{ d|date:'d/m/Y' }}, {{ n|default:'-' }}. Αλυσιδώνονται. Είναι λογική ΠΑΡΟΥΣΙΑΣΗΣ — όχι business logic."
+      question: "Static ή media files;",
+      answer: "Static: αρχεία του προγραμματιστή, όπως CSS και λογότυπα. Media: αρχεία που ανεβάζουν οι χρήστες."
     },
     {
-      question: "Τι κάνει το {% csrf_token %} και το {% static %};",
-      answer: "{% csrf_token %}: βάζει hidden CSRF token σε POST forms (χωρίς αυτό → 403). {% static 'path' %}: παράγει το σωστό URL για static asset (CSS/JS/img), με collectstatic να τα μαζεύει για production."
+      question: "Πού μπαίνει η λογική, στο view ή στο template;",
+      answer: "Στο view. Το template αποφασίζει μόνο πώς φαίνονται τα δεδομένα."
     }
   ]}
 />
 
 <Exercise
-  question="Γιατί τα Django templates είναι ασφαλή από XSS by default;"
+  question="Έγραψες ένα h2 κάτω από το {% endblock %} σε σελίδα με extends και δεν φαίνεται. Γιατί;"
   options={[
-    "Επειδή δεν επιτρέπουν HTML.",
-    "Επειδή το {{ }} κάνει αυτόματο escaping, μετατρέποντας special chars σε entities.",
-    "Επειδή τρέχουν JavaScript στον server."
+    "Γιατί λείπει το CSS.",
+    "Γιατί σε σελίδα με extends εμφανίζεται μόνο ό,τι είναι μέσα σε block.",
+    "Γιατί το Django δεν επιτρέπει h2."
   ]}
   correctOptionIndex={1}
-  explanation="Σωστά. Το auto-escaping του {{ }} εξουδετερώνει κακόβουλο input· το παρακάμπτεις μόνο ρητά με |safe σε έμπιστο περιεχόμενο."
+  explanation="Σωστά. Η σελίδα συμπληρώνει τα κενά της βάσης. Ό,τι είναι έξω από αυτά αγνοείται."
 />
 
 <TrainingLab
-  title="DRY templates με inheritance"
-  scenario="Φτιάξε ένα base layout με header/footer, μια λίστα posts που το επεκτείνει, filters για formatting, και σωστό χειρισμό static files & CSRF."
+  title="Δώσε χαρακτήρα στο blog"
+  scenario="Κάνε το blog να μοιάζει δικό σου, χωρίς να αντιγράψεις HTML από σελίδα σε σελίδα."
   outcomes={[
-    "Να δομείς σελίδες με template inheritance.",
-    "Να μορφοποιείς δεδομένα με filters.",
-    "Να χειρίζεσαι static files, URLs και CSRF στα templates."
+    "Να οργανώνεις σελίδες με base και blocks.",
+    "Να ξαναχρησιμοποιείς κομμάτια με include.",
+    "Να συνδέεις CSS και εικόνες."
   ]}
   steps={[
-    "Φτιάξε base.html με blocks title/content και include nav.",
-    "Κάνε την post_list να extends το base.",
-    "Χρησιμοποίησε filters (truncatewords, date) στη λίστα.",
-    "Πρόσθεσε φόρμα με {% csrf_token %} και link με {% url %}."
+    "Πρόσθεσε στο base.html ένα footer με το όνομά σου.",
+    "Βάλε ένα λογότυπο στο static/img/ και δείξ' το στο μενού.",
+    "Κάνε το about.html και το tag_detail.html να επεκτείνουν το base.",
+    "Στο tag_detail ξαναχρησιμοποίησε το _post_card.html.",
+    "Γράψε από το admin ένα σχόλιο με <script>alert(1)</script> και δες τι θα δείξει η σελίδα."
   ]}
   checkpoints={[
-    "Το header/footer δεν επαναλαμβάνεται.",
-    "Το output χρήστη είναι escaped.",
-    "Τα static & CSRF λειτουργούν σωστά."
+    "Αλλάζεις το μενού σε ένα αρχείο και αλλάζει παντού.",
+    "Οι ημερομηνίες φαίνονται ως ημέρα/μήνας/έτος.",
+    "Το script εμφανίζεται ως κείμενο και δεν εκτελείται."
   ]}
   mistakes={[
-    "Να βάζεις |safe σε δεδομένα χρήστη.",
-    "Να αντιγράφεις layout σε κάθε template αντί για extends.",
-    "Να ξεχνάς το {% csrf_token %} και να παίρνεις 403."
+    "Να αντιγράφεις το μενού σε κάθε σελίδα.",
+    "Να βάζεις |safe σε κείμενο χρήστη.",
+    "Να γράφεις διευθύνσεις /static/... με το χέρι."
   ]}
-  mastery="Το μάθημα έχει πετύχει όταν φτιάχνεις DRY, ασφαλή templates με inheritance και σωστό static/CSRF handling."
+  mastery="Το μάθημα έχει πετύχει όταν φτιάχνεις νέα σελίδα γράφοντας μόνο το δικό της περιεχόμενο."
 />

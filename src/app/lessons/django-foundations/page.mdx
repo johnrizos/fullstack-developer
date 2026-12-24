@@ -1,79 +1,126 @@
 # Django Foundations & MVT
 
-Το **Django** είναι το «batteries-included» Python framework: σου δίνει ORM, admin, auth, forms, templates και security έτοιμα. Είναι ουσιαστικά το Python αντίστοιχο του Laravel — convention over configuration.
+Το **Django** είναι ένα εργαλείο (framework) σε Python για να φτιάχνεις ιστοσελίδες που έχουν χρήστες, βάση δεδομένων και λογική: blog, e-shop, σύστημα κρατήσεων. Σου δίνει έτοιμα τα κομμάτια που χρειάζεται σχεδόν κάθε site, ώστε να γράψεις μόνο ό,τι είναι δικό σου.
 
-## Setup
+Δεν χρειάζεται να ξέρεις τίποτα από Django. Αρκεί να αναγνωρίζεις στην Python: functions, `import`, λίστες, dictionaries και, σε βασικό επίπεδο, classes.
+
+> **Ένα project για όλα τα μαθήματα.** Από εδώ μέχρι το τέλος χτίζουμε το ίδιο blog. Κάθε μάθημα συνεχίζει από εκεί που σταμάτησε το προηγούμενο, οπότε κράτα τον φάκελο. Πάνω από κάθε κομμάτι κώδικα γράφει σε ποιο αρχείο μπαίνει. Αν δεν γράφει κάτι άλλο, είναι **ολόκληρο** το περιεχόμενο του αρχείου.
+
+## Τι θα μπορείς στο τέλος
+
+- να στήνεις ένα Django project από κενό φάκελο,
+- να εξηγείς τι γίνεται από τη στιγμή που κάποιος ανοίγει ένα URL μέχρι να δει τη σελίδα,
+- να φτιάχνεις την πρώτη σου σελίδα με δεδομένα από την Python,
+- να διαβάζεις τα πρώτα συνηθισμένα σφάλματα χωρίς πανικό.
+
+## Τι κάνει ένα web framework
+
+Όταν ανοίγεις μια σελίδα, ο browser στέλνει ένα μήνυμα στον server: «δώσε μου το `/posts/`». Αυτό είναι το **request**. Ο server απαντά με HTML. Αυτό είναι το **response**.
+
+Ένα site είναι ουσιαστικά ένα πρόγραμμα που παίρνει requests και επιστρέφει responses. Το Django αναλαμβάνει όλα τα ενδιάμεσα. Εσύ γράφεις την Python function που αποφασίζει τι θα απαντήσει.
+
+## Βήμα 1: Φάκελος και virtual environment
+
+Το **virtual environment** (venv) είναι ένας ιδιωτικός χώρος για τις βιβλιοθήκες ενός project. Έτσι το Django αυτού του project δεν μπλέκεται με άλλα projects στον υπολογιστή σου.
 
 ```bash
-pip install django
-django-admin startproject config .    # το project (ρυθμίσεις)
-python manage.py startapp blog         # ένα app (feature)
-python manage.py runserver             # dev server στο :8000
+mkdir myblog
+cd myblog
+python -m venv .venv
 ```
 
-Το `manage.py` είναι το CLI εργαλείο σου — το χρησιμοποιείς συνέχεια (`runserver`, `migrate`, `createsuperuser`, `startapp`).
+Τώρα το **ενεργοποιείς**. Διάλεξε την εντολή για το σύστημά σου:
 
-## Project vs App — η βασική διάκριση
+```bash
+.venv\Scripts\activate          # Windows
+source .venv/bin/activate       # macOS / Linux
+```
 
-- **Project**: όλη η εγκατάσταση + ρυθμίσεις (`settings.py`, `urls.py`). Ένα ανά εφαρμογή.
-- **App**: ένα αυτοτελές feature (blog, accounts, payments). **Πολλά** apps ανά project, και ιδανικά επαναχρησιμοποιήσιμα.
+Θα δεις `(.venv)` στην αρχή της γραμμής του terminal. Η ενεργοποίηση χρειάζεται **κάθε φορά που ανοίγεις νέο terminal**.
 
-Αυτή η μοντελοποίηση σε σπρώχνει να σπας το project σε μικρά, εστιασμένα κομμάτια από την αρχή.
+> Αν το PowerShell απαντήσει «running scripts is disabled», τρέξε μία φορά `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` και ξαναδοκίμασε.
 
-## MVT — το νοητικό μοντέλο
+## Βήμα 2: Εγκατάσταση και δημιουργία project
 
-Το Django λέγεται **Model–View–Template** (το δικό του spin στο MVC):
+```bash
+python -m pip install django
+django-admin startproject config .
+python manage.py startapp blog
+```
 
-- **Model**: τα δεδομένα (μια Python class → πίνακας βάσης).
-- **View**: η λογική — δέχεται request, μιλάει με models, επιστρέφει response. (Προσοχή: το «view» του Django είναι ο controller άλλων frameworks!)
-- **Template**: το HTML που βλέπει ο χρήστης.
+Η τελεία στο τέλος του `startproject config .` σημαίνει «φτιάξ' το **εδώ**, όχι σε νέο υποφάκελο». Μην την ξεχάσεις.
+
+Τώρα έχεις αυτά τα αρχεία:
 
 ```txt
-Request → URLconf → View → Model (DB) → Template → Response
+myblog/
+  manage.py          ← από εδώ δίνεις εντολές στο Django
+  config/            ← το project: γενικές ρυθμίσεις
+    settings.py      ← όλες οι ρυθμίσεις
+    urls.py          ← ο κεντρικός κατάλογος των URLs
+    wsgi.py, asgi.py ← για το ανέβασμα σε server, άσ' τα προς το παρόν
+  blog/              ← το app: ο κώδικας του blog
+    models.py        ← τα δεδομένα (επόμενο μάθημα)
+    views.py         ← οι functions που απαντούν στα requests
+    admin.py         ← το διαχειριστικό
+    tests.py         ← τα tests
+    migrations/      ← ιστορικό αλλαγών της βάσης
 ```
 
-> Παγίδα ορολογίας: στο Django το **View = controller**, και το **Template = view** του κλασικού MVC.
+### Project και app: ποια η διαφορά;
 
-## settings.py
+- Το **project** είναι ολόκληρο το site μαζί με τις ρυθμίσεις του. Έχεις ένα.
+- Το **app** είναι ένα κομμάτι του site με μία δουλειά: `blog`, `accounts`, `payments`. Μπορείς να έχεις πολλά.
 
-Η καρδιά της ρύθμισης:
+Σκέψου μια πολυκατοικία: το project είναι το κτίριο και τα apps τα διαμερίσματα.
 
-```python
-# config/settings.py
+## Βήμα 3: Τρέξε τον server
+
+```bash
+python manage.py runserver
+```
+
+Άνοιξε το `http://127.0.0.1:8000/`. Αν δεις έναν πύραυλο, το Django δουλεύει.
+
+Στο terminal θα δεις και μια προειδοποίηση για «unapplied migrations». Είναι φυσιολογική. **Μην τρέξεις ακόμα `migrate`**· θα το κάνουμε στο επόμενο μάθημα, αφού ετοιμάσουμε κάτι μικρό πρώτα.
+
+Ο server μένει ανοιχτός και ξαναφορτώνει μόνος του όταν αλλάζεις κώδικα. Για να τον σταματήσεις πάτα `Ctrl+C`. Για τις υπόλοιπες εντολές άνοιξε δεύτερο terminal και ενεργοποίησε και εκεί το venv.
+
+## Βήμα 4: Δήλωσε το app
+
+Το Django δεν ψάχνει μόνο του για apps. Άνοιξε το `config/settings.py`, βρες τη λίστα `INSTALLED_APPS` και πρόσθεσε το `"blog"`:
+
+```python title="config/settings.py — μόνο το INSTALLED_APPS"
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
-    # ...
-    "blog",                 # το δικό σου app — πρέπει να δηλωθεί εδώ
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "blog",
 ]
-
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": "myapp",
-        # ...
-    }
-}
-
-DEBUG = True   # ΠΟΤΕ True σε production
 ```
 
-Κάθε νέο app πρέπει να μπει στο `INSTALLED_APPS` για να το «δει» το Django.
+Χωρίς αυτή τη γραμμή, το Django δεν θα βρει ούτε τα δεδομένα ούτε τα templates του blog.
 
-## Η πρώτη ροή: URL → View → Template
+## Βήμα 5: Η πρώτη σου σελίδα
 
-```python
-# blog/views.py
-from django.shortcuts import render
+Ένα **view** είναι μια Python function που παίρνει το request και επιστρέφει ένα response:
+
+```python title="blog/views.py"
+from django.http import HttpResponse
+
 
 def post_list(request):
-    posts = ["Πρώτο post", "Δεύτερο post"]
-    return render(request, "blog/post_list.html", {"posts": posts})
+    return HttpResponse("Γεια από το blog μου!")
 ```
 
-```python
-# blog/urls.py
+Τώρα πρέπει να πεις στο Django **ποιο URL** οδηγεί σε αυτή τη function. Το αρχείο `blog/urls.py` δεν υπάρχει, οπότε το φτιάχνεις:
+
+```python title="blog/urls.py"
 from django.urls import path
+
 from . import views
 
 urlpatterns = [
@@ -81,88 +128,162 @@ urlpatterns = [
 ]
 ```
 
-```python
-# config/urls.py
+- `"posts/"`: το URL, **χωρίς** κάθετο στην αρχή αλλά **με** κάθετο στο τέλος.
+- `views.post_list`: η function, **χωρίς** παρενθέσεις. Δεν την καλείς εσύ. Τη δίνεις στο Django για να την καλέσει όταν έρθει request.
+- `name="post_list"`: ένα όνομα για να αναφέρεσαι στο URL αργότερα.
+
+Τέλος, σύνδεσε τα URLs του blog με τον κεντρικό κατάλογο:
+
+```python title="config/urls.py"
+from django.contrib import admin
 from django.urls import include, path
 
 urlpatterns = [
-    path("", include("blog.urls")),   # σύνδεσε τα urls του app
+    path("admin/", admin.site.urls),
+    path("", include("blog.urls")),
 ]
 ```
 
-```html
-<!-- blog/templates/blog/post_list.html -->
+Το `include` λέει «για τα υπόλοιπα URLs, ψάξε στο `blog/urls.py`».
+
+Άνοιξε το `http://127.0.0.1:8000/posts/`. Βλέπεις το μήνυμά σου. Το σκέτο `http://127.0.0.1:8000/` δείχνει πια 404, και είναι σωστό: δεν ορίσαμε σελίδα εκεί.
+
+## Βήμα 6: Βάλε HTML με template
+
+Δεν θέλεις να γράφεις HTML μέσα σε Python strings. Το HTML πάει σε ξεχωριστό αρχείο, το **template**. Φτιάξε τους φακέλους `blog/templates/blog/` και μέσα το αρχείο:
+
+```html title="blog/templates/blog/post_list.html"
+<h1>Το blog μου</h1>
 <ul>
-{% for post in posts %}
+  {% for post in posts %}
     <li>{{ post }}</li>
-{% endfor %}
+  {% endfor %}
 </ul>
 ```
 
-Πάτα `/posts/` → το URLconf βρίσκει το view → το view δίνει context στο template → ο χρήστης βλέπει HTML.
+- `{{ post }}`: **τύπωσε** αυτή την τιμή.
+- `{% for %}`: **κάνε** κάτι, εδώ μια επανάληψη. Κλείνει με `{% endfor %}`, γιατί στο HTML δεν μετράει η στοίχιση όπως στην Python.
+
+Άλλαξε το view ώστε να χρησιμοποιεί το template:
+
+```python title="blog/views.py"
+from django.shortcuts import render
+
+
+def post_list(request):
+    posts = ["Πρώτο post", "Δεύτερο post"]
+    return render(request, "blog/post_list.html", {"posts": posts})
+```
+
+Το τρίτο όρισμα λέγεται **context**: ένα dictionary με όσα θέλεις να δει το template. Το κλειδί `"posts"` γίνεται η μεταβλητή `posts` μέσα στο HTML.
+
+> **Γιατί `blog` δύο φορές στο `blog/templates/blog/`;** Το Django μαζεύει τα templates όλων των apps σε έναν νοητό φάκελο. Αν δύο apps είχαν σκέτο `list.html`, θα μπερδεύονταν. Με τον υποφάκελο έχεις `blog/list.html` και `shop/list.html`.
+
+## MVT: το σχέδιο πίσω από όλα
+
+Μόλις χρησιμοποίησες τα δύο από τα τρία μέρη του **Model–View–Template**:
+
+| Κομμάτι | Δουλειά | Στο blog |
+|---|---|---|
+| **Model** | Τα δεδομένα στη βάση | Τα posts (επόμενο μάθημα) |
+| **View** | Η λογική: τι θα απαντήσω; | `post_list` |
+| **Template** | Η εμφάνιση: το HTML | `post_list.html` |
+
+Η διαδρομή κάθε request:
+
+```txt
+Browser → urls.py → view → model (βάση) → template → Browser
+```
+
+Σαν εστιατόριο: ο κατάλογος (`urls.py`) λέει ποιος αναλαμβάνει, ο μάγειρας (view) ετοιμάζει, η αποθήκη (model) δίνει τα υλικά και το πιάτο (template) είναι αυτό που φτάνει στον πελάτη.
+
+> **Προσοχή στα ονόματα.** Σε άλλα frameworks ακούς για **MVC**. Το View του Django κάνει τη δουλειά του *Controller* και το Template τη δουλειά του *View*.
+
+## Δύο λόγια για το settings.py
+
+- **`DEBUG = True`**: δείχνει αναλυτικές σελίδες σφάλματος. Χρήσιμο στον υπολογιστή σου, **επικίνδυνο** σε πραγματικό site, γιατί αποκαλύπτει κώδικα και ρυθμίσεις.
+- **`DATABASES`**: από προεπιλογή χρησιμοποιεί **SQLite**, μια βάση που είναι ένα απλό αρχείο. Δεν εγκαθιστάς τίποτα. Σε πραγματικά sites χρησιμοποιούμε συνήθως PostgreSQL, και θα το δούμε στο τελικό project.
+- **`SECRET_KEY`**: μυστικό κλειδί για υπογραφές ασφαλείας. Δεν το δημοσιεύεις ποτέ.
+
+## Αν κάτι δεν δουλεύει
+
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| `No module named 'django'` | Δεν ενεργοποίησες το venv σε αυτό το terminal |
+| `can't open file 'manage.py'` | Είσαι σε λάθος φάκελο, κάνε `cd` στο `myblog` |
+| `TemplateDoesNotExist` | Λάθος φάκελος ή όνομα template, ή λείπει το `"blog"` από το `INSTALLED_APPS` |
+| `Page not found (404)` | Το URL δεν υπάρχει στα `urls.py`. Η κίτρινη σελίδα σού δείχνει ποια υπάρχουν |
+| `That port is already in use` | Τρέχει ήδη άλλος server. Κλείσ' τον ή δώσε `runserver 8001` |
+
+Σε ένα Python σφάλμα στο terminal διάβασε **πρώτα την τελευταία γραμμή**. Εκεί γράφει τι έγινε. Οι από πάνω δείχνουν πού.
 
 ## Πώς απαντάς στη συνέντευξη
 
 «How is a Django project structured?»
 
-> Django splits a project — the settings and root URLconf — from apps, which are self-contained features you register in `INSTALLED_APPS`. It follows MVT: a request hits the URLconf, which routes to a view (the controller in classic MVC terms), the view talks to models via the ORM and renders a template. Configuration lives in `settings.py`, and I never run with `DEBUG=True` in production. The `manage.py` command-line tool drives everything — `runserver`, `migrate`, `startapp`, `createsuperuser`.
+> A Django project holds the settings and the root URLconf, and it is made of apps — self-contained features registered in `INSTALLED_APPS`. It follows MVT: the URLconf routes a request to a view, the view gets data through the models and renders a template. The view plays the role of the controller in classic MVC. I drive everything through `manage.py`, and I never run with `DEBUG=True` in production.
 
 <Flashcards
-  title="Django foundations — interview drills"
+  title="Django foundations — κάρτες επανάληψης"
   cards={[
     {
-      question: "Project vs app στο Django;",
-      answer: "Project: όλη η εγκατάσταση + ρυθμίσεις (settings.py, root urls.py) — ένα. App: αυτοτελές feature (blog, accounts) — πολλά ανά project, ιδανικά επαναχρησιμοποιήσιμα. Κάθε app δηλώνεται στο INSTALLED_APPS."
+      question: "Ποια η διαφορά project και app;",
+      answer: "Project: όλο το site μαζί με τις ρυθμίσεις του (settings.py, κεντρικό urls.py). App: ένα κομμάτι του site με μία δουλειά, π.χ. blog ή accounts. Κάθε app δηλώνεται στο INSTALLED_APPS."
     },
     {
-      question: "Τι σημαίνει MVT και ποια η παγίδα ορολογίας;",
-      answer: "Model–View–Template. ΠΡΟΣΟΧΗ: το Django 'View' = controller (λογική request→response), και το 'Template' = view (το HTML) του κλασικού MVC. Ο Model είναι ο ίδιος (δεδομένα)."
+      question: "Τι σημαίνει MVT;",
+      answer: "Model (δεδομένα), View (λογική), Template (HTML). Προσοχή: το View του Django αντιστοιχεί στον Controller του MVC."
     },
     {
-      question: "Τι κάνει το manage.py;",
-      answer: "Το CLI του Django: runserver (dev server), migrate (εφαρμογή schema), makemigrations, startapp, createsuperuser, shell. Το αντίστοιχο του artisan στο Laravel."
+      question: "Τι είναι ένα view;",
+      answer: "Μια Python function (ή class) που παίρνει ένα request και επιστρέφει ένα response."
     },
     {
-      question: "Γιατί κάθε app μπαίνει στο INSTALLED_APPS;",
-      answer: "Για να το 'δει' το Django: να βρει τα models του (migrations), templates, static files, admin registrations και management commands. Χωρίς δήλωση, το app αγνοείται."
+      question: "Τι είναι το context στο render();",
+      answer: "Ένα dictionary με τα δεδομένα που στέλνει το view στο template. Κάθε κλειδί γίνεται μεταβλητή μέσα στο HTML."
+    },
+    {
+      question: "Γιατί χρησιμοποιούμε virtual environment;",
+      answer: "Για να έχει κάθε project τις δικές του βιβλιοθήκες και εκδόσεις, χωρίς να συγκρούεται με άλλα projects."
     }
   ]}
 />
 
 <Exercise
-  question="Στην ορολογία του Django, τι είναι το 'view';"
+  question="Στο path('posts/', views.post_list), γιατί δεν γράφουμε views.post_list();"
   options={[
-    "Το HTML που βλέπει ο χρήστης.",
-    "Η λογική που δέχεται το request, μιλάει με models και επιστρέφει response — δηλαδή ο controller του κλασικού MVC.",
-    "Το schema της βάσης."
+    "Είναι θέμα στυλ, δουλεύουν και τα δύο.",
+    "Γιατί δίνουμε στο Django την ίδια τη function, για να την καλέσει εκείνο όταν έρθει request.",
+    "Γιατί η function δεν παίρνει ορίσματα."
   ]}
   correctOptionIndex={1}
-  explanation="Σωστά. Στο MVT του Django το view παίζει τον ρόλο του controller· το HTML είναι το template."
+  explanation="Σωστά. Με παρενθέσεις θα την καλούσες εσύ αμέσως, χωρίς request, και θα έβγαζε σφάλμα."
 />
 
 <TrainingLab
-  title="Στήσε Django και την πρώτη MVT ροή"
-  scenario="Δημιούργησε ένα Django project με ένα blog app και υλοποίησε πλήρη ροή URL → view → template για λίστα posts."
+  title="Φτιάξε μια δεύτερη σελίδα"
+  scenario="Πρόσθεσε στο blog μια σελίδα «Σχετικά» στο /about/, μόνος σου, ακολουθώντας την ίδια διαδρομή: URL → view → template."
   outcomes={[
-    "Να ξεχωρίζεις project από app και να ρυθμίζεις το INSTALLED_APPS.",
-    "Να συνδέεις URLconf, view και template.",
-    "Να καταλαβαίνεις τη ροή ενός request στο MVT."
+    "Να συνδέεις URL, view και template χωρίς οδηγίες.",
+    "Να στέλνεις δεδομένα από την Python στο HTML.",
+    "Να διαβάζεις μια σελίδα σφάλματος."
   ]}
   steps={[
-    "startproject config . και startapp blog· δήλωσε το blog στο INSTALLED_APPS.",
-    "Γράψε view post_list που κάνει render template με context.",
-    "Φτιάξε blog/urls.py και κάνε include στο config/urls.py.",
-    "Δημιούργησε το template και τρέξε runserver."
+    "Γράψε στο blog/views.py μια function about(request).",
+    "Στείλε στο template ένα όνομα και μια λίστα με τρία χόμπι.",
+    "Φτιάξε το blog/templates/blog/about.html και δείξε τα χόμπι με for.",
+    "Πρόσθεσε τη γραμμή path(\"about/\", ...) στο blog/urls.py.",
+    "Κάνε επίτηδες λάθος στο όνομα του template, διάβασε το σφάλμα και διόρθωσέ το."
   ]}
   checkpoints={[
-    "Το /posts/ εμφανίζει τη λίστα από το view.",
-    "Το app είναι δηλωμένο στο INSTALLED_APPS.",
-    "Καταλαβαίνεις γιατί το view είναι ο controller."
+    "Το /about/ δείχνει το όνομα και τα τρία χόμπι.",
+    "Το /posts/ δουλεύει ακόμα.",
+    "Μπορείς να πεις με δικά σου λόγια τι έγινε σε κάθε βήμα."
   ]}
   mistakes={[
-    "Να βάζεις λογική στο template αντί στο view.",
-    "Να ξεχνάς να δηλώσεις το app στο INSTALLED_APPS.",
-    "Να μπερδεύεις την ορολογία view/template του Django."
+    "Να ξεχνάς την ενεργοποίηση του venv σε νέο terminal.",
+    "Να γράφεις path(\"/about\") αντί για path(\"about/\").",
+    "Να ξεχνάς το return πριν από το render."
   ]}
-  mastery="Το μάθημα έχει πετύχει όταν μπορείς να εξηγήσεις τη διαδρομή ενός request στο MVT και να στήσεις project + app + πρώτη ροή."
+  mastery="Το μάθημα έχει πετύχει όταν προσθέτεις μια νέα σελίδα χωρίς να κοιτάς τις οδηγίες."
 />

@@ -1,0 +1,350 @@
+# Advanced ORM & Transactions
+
+Με `filter` και `get` έφτασες μέχρι εδώ. Τώρα το blog ζητά πιο δύσκολα: «ψάξε σε τίτλο **ή** κείμενο», «δείξε πόσα σχόλια έχει το καθένα», «μέτρα τις προβολές χωρίς να χάνεται καμία».
+
+## Τι θα μπορείς στο τέλος
+
+- να γράφεις συνθήκες με «ή» (`Q`),
+- να μετράς και να υπολογίζεις μέσα στη βάση (`annotate`, `aggregate`),
+- να αυξάνεις τιμές με ασφάλεια (`F`),
+- να εγγυάσαι ότι πολλές αλλαγές γίνονται όλες ή καμία (`transaction.atomic`).
+
+Δοκίμασε τα παραδείγματα στο `python manage.py shell`.
+
+## Q: συνθήκες με «ή»
+
+Όταν δίνεις δύο συνθήκες στο `filter`, ισχύουν **και οι δύο**. Για «ή» χρειάζεσαι το `Q`:
+
+```python title="shell"
+from django.db.models import Q
+
+Post.objects.filter(title__icontains="django", published=True)              # ΚΑΙ
+Post.objects.filter(Q(title__icontains="django") | Q(body__icontains="django"))  # Ή
+Post.objects.filter(~Q(author__username="anna"))                            # ΟΧΙ
+```
+
+Το `|` σημαίνει «ή», το `&` «και», το `~` «όχι». Κάθε συνθήκη μπαίνει στο δικό της `Q(...)`.
+
+> Στη SQLite το `icontains` αγνοεί τα κεφαλαία μόνο στα λατινικά. Το «γεια» δεν βρίσκει το «Γεια». Στην PostgreSQL, που θα βάλουμε στο τελικό project, δουλεύει σωστά και στα ελληνικά.
+
+## annotate: μια επιπλέον στήλη ανά γραμμή
+
+Θέλεις δίπλα σε κάθε post τον αριθμό των σχολίων. Με `post.comments.count()` μέσα σε `for` θα είχες N+1. Με `annotate` το μετράει η βάση, σε ένα query:
+
+```python title="shell"
+from django.db.models import Count
+
+posts = Post.objects.annotate(comment_count=Count("comments"))
+for post in posts:
+    print(post.title, post.comment_count)
+
+posts.order_by("-comment_count")[:3]        # τα 3 με τα περισσότερα σχόλια
+posts.filter(comment_count__gte=1)          # όσα έχουν τουλάχιστον ένα
+```
+
+Το `comment_count` δεν είναι πεδίο του model. Το διάλεξες εσύ και υπάρχει μόνο σε αυτό το αποτέλεσμα.
+
+## aggregate: ένα νούμερο για όλα
+
+```python title="shell"
+from django.db.models import Avg, Count, Max
+
+Post.objects.aggregate(total=Count("id"), latest=Max("created_at"))
+# {'total': 12, 'latest': datetime(...)}
+```
+
+- **`annotate`**: ένα νούμερο **για κάθε γραμμή**. Επιστρέφει QuerySet.
+- **`aggregate`**: ένα νούμερο **για όλες μαζί**. Επιστρέφει dictionary.
+
+<PredictOutput
+  title="Τι επιστρέφει;"
+  code={`result = Post.objects.annotate(n=Count("comments")).aggregate(Max("n"))
+print(type(result))`}
+  options={["QuerySet", "dict", "int", "list"]}
+  correctOptionIndex={1}
+  answer="dict"
+  explanation="Το aggregate κλείνει την αλυσίδα και επιστρέφει dictionary, εδώ {'n__max': ...}: τα περισσότερα σχόλια που έχει ένα post."
+/>
+
+## F: άσε τη βάση να κάνει την πράξη
+
+Θέλεις μετρητή προβολών. Η πρώτη σκέψη είναι αυτή:
+
+```python
+post.view_count = post.view_count + 1    # ❌ χάνει προβολές
+post.save()
+```
+
+Δύο επισκέπτες ανοίγουν τη σελίδα την ίδια στιγμή. Και οι δύο διαβάζουν `10`, και οι δύο γράφουν `11`. Μία προβολή χάθηκε. Αυτό λέγεται **race condition**.
+
+Με `F` δεν διαβάζεις την τιμή στην Python. Λες στη βάση «αύξησε ό,τι έχεις κατά ένα»:
+
+```python
+Post.objects.filter(pk=post.pk).update(view_count=F("view_count") + 1)   # ✅
+```
+
+## transaction.atomic: όλα ή τίποτα
+
+Μια μεταφορά χρημάτων έχει δύο βήματα: βγάλε από τον έναν, βάλε στον άλλον. Αν το πρόγραμμα σκάσει ανάμεσα, τα χρήματα εξαφανίστηκαν.
+
+Μια **transaction** ομαδοποιεί αλλαγές. Αν κάτι αποτύχει, η βάση γυρίζει εκεί που ήταν πριν ξεκινήσεις:
+
+```python
+from django.db import transaction
+
+with transaction.atomic():
+    ...   # αλλαγή 1
+    ...   # αλλαγή 2: αν σκάσει εδώ, αναιρείται και η 1
+```
+
+Τη χρειάζεσαι όταν **δύο ή περισσότερες** εγγραφές πρέπει να συμβαδίζουν. Ένα μόνο `save()` είναι ήδη ασφαλές.
+
+> Μην πιάνεις το σφάλμα με `try/except` **μέσα** στο `atomic`. Το Django δεν θα καταλάβει ότι κάτι απέτυχε. Βάλε το `try` απ' έξω.
+
+## Βάλ' τα στο blog
+
+### 1. Μετρητής προβολών
+
+Πρόσθεσε ένα πεδίο στο `Post`, κάτω από το `published`:
+
+```python title="blog/models.py — μέσα στο Post, κάτω από το published"
+view_count = models.PositiveIntegerField(default=0, editable=False)
+```
+
+```bash
+python manage.py makemigrations
+python manage.py migrate
+```
+
+Το `default=0` δίνει τιμή και στα posts που υπάρχουν ήδη. Το `editable=False` κρατά το πεδίο έξω από τις φόρμες.
+
+### 2. Ένα αρχείο για τη λογική
+
+Τα queries που χρησιμοποιούνται σε πολλά σημεία τα βάζουμε σε δικό τους αρχείο. Το όνομα `services.py` είναι απλώς συνήθεια, δεν το απαιτεί το Django:
+
+```python title="blog/services.py"
+from django.db import transaction
+from django.db.models import Count, Q
+
+from .models import Post, Tag
+
+
+def visible_posts(user):
+    """Τα δημοσιευμένα, και επιπλέον τα πρόχειρα του ίδιου του χρήστη."""
+    if user.is_authenticated:
+        return Post.objects.filter(Q(published=True) | Q(author=user))
+    return Post.objects.filter(published=True)
+
+
+def search_posts(query=""):
+    """Δημοσιευμένα posts με αριθμό σχολίων, με προαιρετική αναζήτηση."""
+    posts = Post.objects.filter(published=True).select_related("author")
+    if query:
+        posts = posts.filter(
+            Q(title__icontains=query)
+            | Q(body__icontains=query)
+            | Q(tags__name__icontains=query)
+        )
+    return (
+        posts.annotate(comment_count=Count("comments", distinct=True))
+        .distinct()
+        .order_by("-created_at")
+    )
+
+
+@transaction.atomic
+def create_post_with_tags(author, title, body, tag_names):
+    """Φτιάχνει post μαζί με τα tags του. Αν αποτύχει ένα tag, δεν μένει τίποτα."""
+    post = Post.objects.create(author=author, title=title, body=body)
+    for name in tag_names:
+        name = name.strip().lower()
+        if not name:
+            raise ValueError("Ένα tag είναι κενό.")
+        tag, created = Tag.objects.get_or_create(name=name)
+        post.tags.add(tag)
+    return post
+```
+
+- **`visible_posts`**: πριν, ο συγγραφέας έπαιρνε 404 στο δικό του πρόχειρο. Με το `Q` το βλέπει μόνο εκείνος.
+- **`distinct`**: η αναζήτηση στα tags ενώνει πίνακες. Αν ένα post ταιριάζει με δύο tags, θα εμφανιζόταν δύο φορές και τα σχόλιά του θα μετριόνταν διπλά. Το `distinct` λύνει και τα δύο.
+- **`order_by`**: όταν μετράς με `annotate`, το Django **αγνοεί** το `ordering` του model. Αν θέλεις σειρά, τη γράφεις ρητά.
+- **`get_or_create`**: βρες το tag ή φτιάξ' το. Επιστρέφει δύο τιμές: το object και αν μόλις δημιουργήθηκε.
+
+Δοκίμασε την αναίρεση στο shell. Το δεύτερο tag είναι κενό:
+
+```python title="shell"
+from blog.services import create_post_with_tags
+
+anna = User.objects.get(username="anna")
+before = Post.objects.count()
+try:
+    create_post_with_tags(anna, "Μισό post", "Κείμενο", ["python", "  "])
+except ValueError as error:
+    print(error)
+
+print(Post.objects.count() == before)   # True: δεν έμεινε μισό post
+```
+
+### 3. Τα views
+
+Στο `blog/views.py` αλλάζουν τα imports, το `get_queryset` της λίστας και το `post_detail`:
+
+```python title="blog/views.py — άλλαξε αυτά τα σημεία"
+from django.db.models import F
+
+from .services import search_posts, visible_posts
+
+
+class PostListView(ListView):
+    template_name = "blog/post_list.html"
+    context_object_name = "posts"
+    paginate_by = 5
+
+    def get_queryset(self):
+        return search_posts(self.request.GET.get("q", ""))
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["query"] = self.request.GET.get("q", "")
+        return context
+
+
+def post_detail(request, pk):
+    posts = visible_posts(request.user).select_related("author")
+    post = get_object_or_404(posts, pk=pk)
+    Post.objects.filter(pk=post.pk).update(view_count=F("view_count") + 1)
+    comments = post.comments.select_related("author")
+    return render(request, "blog/post_detail.html", {"post": post, "comments": comments})
+```
+
+Στέλνουμε και τα `comments` έτοιμα με τους συγγραφείς τους. Μέχρι τώρα το template έκανε ένα query για το όνομα κάθε σχολιαστή: ένα N+1 που ήταν εκεί από το μάθημα των templates.
+
+> Είπαμε ότι το GET δεν αλλάζει δεδομένα. Ένας μετρητής προβολών είναι η συνηθισμένη εξαίρεση, γιατί δεν πειράζει κάτι που ανήκει στον χρήστη.
+
+### 4. Τα templates
+
+Στο `post_detail.html` άλλαξε το `post.comments.all` σε `comments`:
+
+```html title="blog/templates/blog/post_detail.html — η επανάληψη των σχολίων"
+{% for comment in comments %}
+```
+
+Και στην κάρτα δείξε τον αριθμό:
+
+```html title="blog/templates/blog/_post_card.html"
+<article class="card">
+  <h2><a href="{% url 'post_detail' post.pk %}">{{ post.title }}</a></h2>
+  <p class="meta">
+    {{ post.author.username }} · {{ post.created_at|date:"d/m/Y" }}
+    {% if post.comment_count is not None %} · {{ post.comment_count }} σχόλια{% endif %}
+  </p>
+  <p>{{ post.body|truncatewords:30 }}</p>
+</article>
+```
+
+## Τρία ακόμα που θα συναντήσεις
+
+**`exists()`**: όταν ρωτάς μόνο «υπάρχει;». Πιο γρήγορο από το να φέρεις ή να μετρήσεις γραμμές.
+
+```python title="shell"
+Post.objects.filter(author__username="anna").exists()   # True ή False
+```
+
+**Index**: το ευρετήριο ενός βιβλίου. Κάνει γρήγορη την αναζήτηση σε ένα πεδίο, με μικρό κόστος σε κάθε εγγραφή. Το βάζεις σε πεδία που φιλτράρεις συχνά, όταν ο πίνακας μεγαλώσει. Τα `ForeignKey` και `unique` το έχουν ήδη.
+
+```python
+class Meta:
+    ordering = ["-created_at"]
+    indexes = [models.Index(fields=["published", "-created_at"])]
+```
+
+**`select_for_update()`**: κλειδώνει μια γραμμή μέχρι να τελειώσει η transaction. Χρήσιμο όταν πρέπει πρώτα να **ελέγξεις** και μετά να αλλάξεις, π.χ. «έμεινε θέση;» σε κρατήσεις.
+
+```python
+with transaction.atomic():
+    event = Event.objects.select_for_update().get(pk=pk)
+    if event.seats_left > 0:
+        event.seats_left -= 1
+        event.save()
+```
+
+## Αν κάτι δεν δουλεύει
+
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| `positional argument follows keyword argument` | Τα `Q(...)` μπαίνουν **πριν** από τις απλές συνθήκες |
+| Διπλά αποτελέσματα | Φιλτράρεις μέσα από ManyToMany χωρίς `distinct()` |
+| `UnorderedObjectListWarning` ή ανακατεμένη λίστα | Λείπει το `order_by` μετά από `annotate` με `Count` |
+| Λάθος αριθμός στο `Count` | Δύο σχέσεις μαζί. Βάλε `distinct=True` |
+| `TransactionManagementError` | Έπιασες σφάλμα βάσης μέσα στο `atomic` |
+
+## Πώς απαντάς στη συνέντευξη
+
+«How do you prevent race conditions in Django?»
+
+> For simple counters I use `F` expressions, so the database does the arithmetic atomically and I never read-modify-write in Python. When several writes must succeed or fail together I wrap them in `transaction.atomic`. When I must check a value before changing it, like remaining seats, I lock the row with `select_for_update` inside the transaction, and I add database constraints as the last line of defence. For reporting I push work to the database with `annotate` and `aggregate`.
+
+<Flashcards
+  title="Advanced ORM — κάρτες επανάληψης"
+  cards={[
+    {
+      question: "Πότε χρειάζεσαι Q;",
+      answer: "Για συνθήκες με «ή» (|) ή άρνηση (~). Οι απλές συνθήκες στο filter ενώνονται πάντα με «και»."
+    },
+    {
+      question: "annotate ή aggregate;",
+      answer: "annotate: μια υπολογισμένη τιμή για κάθε γραμμή, επιστρέφει QuerySet. aggregate: μία τιμή για όλες, επιστρέφει dict."
+    },
+    {
+      question: "Τι πρόβλημα λύνει το F;",
+      answer: "Κάνει την πράξη μέσα στη βάση, ώστε δύο ταυτόχρονα requests να μη χάσουν ενημέρωση."
+    },
+    {
+      question: "Πότε βάζεις transaction.atomic;",
+      answer: "Όταν δύο ή περισσότερες αλλαγές πρέπει να γίνουν όλες ή καμία."
+    },
+    {
+      question: "Γιατί Count(\"comments\", distinct=True);",
+      answer: "Γιατί όταν το query ενώνει και άλλη σχέση, όπως τα tags, κάθε σχόλιο εμφανίζεται πολλές φορές και μετριέται διπλά."
+    }
+  ]}
+/>
+
+<Exercise
+  question="Μια παραγγελία μειώνει το απόθεμα και δημιουργεί εγγραφή Order. Τι χρειάζεσαι;"
+  options={[
+    "Δύο ξεχωριστά save(), το ένα μετά το άλλο.",
+    "transaction.atomic() γύρω και από τα δύο, ώστε να μη μείνει ποτέ μισή παραγγελία.",
+    "Ένα annotate με Count."
+  ]}
+  correctOptionIndex={1}
+  explanation="Σωστά. Αν αποτύχει η δημιουργία της παραγγελίας, η transaction επαναφέρει και το απόθεμα."
+/>
+
+<TrainingLab
+  title="Σελίδα στατιστικών"
+  scenario="Φτιάξε το /stats/ για συντάκτες: οι αριθμοί υπολογίζονται από τη βάση, όχι με for στην Python."
+  outcomes={[
+    "Να συνδυάζεις annotate, aggregate και Q.",
+    "Να κρατάς σταθερό τον αριθμό των queries.",
+    "Να χρησιμοποιείς transaction όπου χρειάζεται."
+  ]}
+  steps={[
+    "Δείξε σύνολο posts, δημοσιευμένων και σχολίων με aggregate (υπόδειξη: Count(\"id\", filter=Q(published=True))).",
+    "Δείξε τα πέντε posts με τις περισσότερες προβολές.",
+    "Δείξε για κάθε συγγραφέα πόσα posts έχει δημοσιεύσει.",
+    "Κλείδωσε τη σελίδα με το permission blog.change_post.",
+    "Μέτρα τα queries με 5 και με 50 posts."
+  ]}
+  checkpoints={[
+    "Ο αριθμός των queries είναι ίδιος με 5 και με 50 posts.",
+    "Κανένα άθροισμα δεν γίνεται με for.",
+    "Απλός χρήστης παίρνει 403."
+  ]}
+  mistakes={[
+    "Να φέρνεις όλες τις γραμμές για να τις μετρήσεις με len().",
+    "Να αυξάνεις μετρητή διαβάζοντας πρώτα την τιμή στην Python.",
+    "Να ξεχνάς το distinct όταν ενώνεις δύο σχέσεις."
+  ]}
+  mastery="Το μάθημα έχει πετύχει όταν, πριν γράψεις for για να υπολογίσεις κάτι, σκέφτεσαι αν μπορεί να το κάνει η βάση."
+/>

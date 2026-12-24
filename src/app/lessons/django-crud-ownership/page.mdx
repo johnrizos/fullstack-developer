@@ -1,0 +1,350 @@
+# CRUD, Ownership & Pagination
+
+Ο χρήστης μπορεί να γράψει post, αλλά όχι να το διορθώσει ή να το σβήσει. Θα προσθέσουμε και τα δύο, με έναν κανόνα που δεν σπάει ποτέ: **ο καθένας αγγίζει μόνο τα δικά του**.
+
+## Τι θα μπορείς στο τέλος
+
+- να ολοκληρώνεις το CRUD με αλλαγή και διαγραφή,
+- να χρησιμοποιείς class-based views και να ξέρεις τι κάνουν για σένα,
+- να εμποδίζεις κάποιον να αλλάξει δεδομένα άλλου,
+- να χωρίζεις μεγάλες λίστες σε σελίδες.
+
+## Πρώτα το πρόβλημα
+
+Δες αυτό το view αλλαγής. Μοιάζει σωστό:
+
+```python
+@login_required
+def post_update(request, pk):
+    post = get_object_or_404(Post, pk=pk)     # ❌ βρίσκει ΟΠΟΙΟΔΗΠΟΤΕ post
+    ...
+```
+
+Η Άννα ανοίγει το δικό της `/posts/5/edit/`. Αλλάζει στη διεύθυνση το 5 σε 6 και τώρα επεξεργάζεται το post του Νίκου. Το `login_required` δεν βοήθησε: η Άννα **είναι** συνδεδεμένη.
+
+Αυτό το κενό λέγεται **IDOR** (Insecure Direct Object Reference) και είναι από τα πιο συχνά σε πραγματικά sites. Η λύση είναι μία γραμμή: ψάχνεις μόνο ανάμεσα στα posts **του συνδεδεμένου χρήστη**.
+
+```python
+post = get_object_or_404(Post, pk=pk, author=request.user)   # ✅
+```
+
+Για το post του Νίκου η Άννα παίρνει 404, σαν να μην υπάρχει.
+
+## Class-based views, τώρα που αξίζουν
+
+Create, update και delete γράφονται σχεδόν ίδια σε κάθε project: φέρε το object, δείξε φόρμα, έλεγξε, αποθήκευσε, redirect. Το Django τα έχει έτοιμα ως classes. Εσύ συμπληρώνεις μόνο ό,τι διαφέρει.
+
+Τι χρειάζεται να θυμάσαι από classes της Python:
+
+- **Κληρονομικότητα**: το `class PostListView(ListView)` παίρνει όλες τις δυνατότητες του `ListView`.
+- **Override**: αν γράψεις δική σου `get_queryset`, αντικαθιστά την έτοιμη.
+- **`super()`**: «κάνε πρώτα αυτό που έκανε η έτοιμη».
+- **Mixin**: μια μικρή class που προσθέτει **μία** δυνατότητα, π.χ. «απαίτησε login».
+
+Μέσα σε ένα CBV το request είναι το `self.request`.
+
+## Βήμα 1: Όλα τα views
+
+Αν έλυσες τις ασκήσεις (σχόλια, tags, about), κράτα στα αρχεία και τις δικές σου functions και τα URLs τους.
+
+```python title="blog/views.py"
+from django.contrib.auth.decorators import login_required, permission_required
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.messages.views import SuccessMessageMixin
+from django.shortcuts import get_object_or_404, render
+from django.urls import reverse_lazy
+from django.views.generic import CreateView, DeleteView, ListView, UpdateView
+
+from .forms import PostForm
+from .models import Post
+
+
+class PostListView(ListView):
+    template_name = "blog/post_list.html"
+    context_object_name = "posts"
+    paginate_by = 5
+
+    def get_queryset(self):
+        posts = Post.objects.filter(published=True).select_related("author")
+        query = self.request.GET.get("q", "")
+        if query:
+            posts = posts.filter(title__icontains=query)
+        return posts
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["query"] = self.request.GET.get("q", "")
+        return context
+
+
+def post_detail(request, pk):
+    post = get_object_or_404(Post, pk=pk, published=True)
+    return render(request, "blog/post_detail.html", {"post": post})
+
+
+class OwnPostsMixin(LoginRequiredMixin):
+    """Ο χρήστης βλέπει και αλλάζει μόνο τα δικά του posts."""
+
+    def get_queryset(self):
+        return Post.objects.filter(author=self.request.user)
+
+
+class MyPostsView(OwnPostsMixin, ListView):
+    template_name = "blog/my_posts.html"
+    context_object_name = "posts"
+    paginate_by = 10
+
+
+class PostCreateView(LoginRequiredMixin, SuccessMessageMixin, CreateView):
+    form_class = PostForm
+    template_name = "blog/post_form.html"
+    success_url = reverse_lazy("my_posts")
+    success_message = "Το post δημιουργήθηκε."
+
+    def form_valid(self, form):
+        form.instance.author = self.request.user
+        return super().form_valid(form)
+
+
+class PostUpdateView(OwnPostsMixin, SuccessMessageMixin, UpdateView):
+    form_class = PostForm
+    template_name = "blog/post_form.html"
+    success_url = reverse_lazy("my_posts")
+    success_message = "Οι αλλαγές αποθηκεύτηκαν."
+
+
+class PostDeleteView(OwnPostsMixin, SuccessMessageMixin, DeleteView):
+    template_name = "blog/post_confirm_delete.html"
+    success_url = reverse_lazy("my_posts")
+    success_message = "Το post διαγράφηκε."
+
+
+@login_required
+@permission_required("blog.change_post", raise_exception=True)
+def draft_list(request):
+    drafts = Post.objects.filter(published=False).select_related("author")
+    return render(request, "blog/draft_list.html", {"drafts": drafts})
+```
+
+Είναι πολύς κώδικας μαζεμένος, οπότε ας τον δούμε κομμάτι-κομμάτι.
+
+**`OwnPostsMixin`**: η καρδιά του μαθήματος. Το `get_queryset` απαντά στο «ανάμεσα σε ποια posts ψάχνω;». Το update, το delete και η λίστα «Τα posts μου» το κληρονομούν, άρα ο κανόνας γράφεται μία φορά και ισχύει και στα τρία.
+
+**`form_valid`**: τρέχει όταν η φόρμα πέρασε τον έλεγχο, λίγο πριν την αποθήκευση. Βάζουμε τον author και αφήνουμε το `super()` να αποθηκεύσει. Εδώ δεν χρειάζεται ούτε `commit=False` ούτε `save_m2m()`.
+
+**`reverse_lazy`**: το `reverse` που ξέρεις, αλλά υπολογίζεται αργότερα. Οι γραμμές μέσα σε μια class τρέχουν όταν φορτώνει το αρχείο, και τότε τα URLs δεν είναι ακόμα έτοιμα.
+
+**Σειρά των mixins**: το `LoginRequiredMixin` μπαίνει **πρώτο** από αριστερά, για να γίνει πρώτος ο έλεγχος.
+
+```python title="blog/urls.py"
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    path("posts/", views.PostListView.as_view(), name="post_list"),
+    path("posts/new/", views.PostCreateView.as_view(), name="post_create"),
+    path("posts/mine/", views.MyPostsView.as_view(), name="my_posts"),
+    path("posts/<int:pk>/", views.post_detail, name="post_detail"),
+    path("posts/<int:pk>/edit/", views.PostUpdateView.as_view(), name="post_update"),
+    path("posts/<int:pk>/delete/", views.PostDeleteView.as_view(), name="post_delete"),
+    path("drafts/", views.draft_list, name="draft_list"),
+]
+```
+
+Το `path` θέλει function. Το `.as_view()` μετατρέπει την class σε function. Εδώ οι παρενθέσεις **χρειάζονται**.
+
+## Βήμα 2: Τα templates
+
+Η ίδια φόρμα εξυπηρετεί και τη δημιουργία και την αλλαγή. Στην αλλαγή υπάρχει η μεταβλητή `object`:
+
+```html title="blog/templates/blog/post_form.html"
+{% extends "base.html" %}
+
+{% block title %}{% if object %}Αλλαγή{% else %}Νέο post{% endif %}{% endblock %}
+
+{% block content %}
+  <h1>{% if object %}Αλλαγή: {{ object.title }}{% else %}Νέο post{% endif %}</h1>
+  <form method="post">
+    {% csrf_token %}
+    {{ form }}
+    <button>Αποθήκευση</button>
+  </form>
+{% endblock %}
+```
+
+Η διαγραφή έχει δύο βήματα. Το GET δείχνει ερώτηση, και μόνο το POST διαγράφει:
+
+```html title="blog/templates/blog/post_confirm_delete.html"
+{% extends "base.html" %}
+
+{% block title %}Διαγραφή{% endblock %}
+
+{% block content %}
+  <h1>Διαγραφή</h1>
+  <p>Σίγουρα θέλεις να διαγράψεις το «{{ object.title }}»; Δεν αναιρείται.</p>
+  <form method="post">
+    {% csrf_token %}
+    <button>Ναι, διαγραφή</button>
+    <a href="{% url 'my_posts' %}">Άκυρο</a>
+  </form>
+{% endblock %}
+```
+
+```html title="blog/templates/blog/my_posts.html"
+{% extends "base.html" %}
+
+{% block title %}Τα posts μου{% endblock %}
+
+{% block content %}
+  <h1>Τα posts μου</h1>
+  <ul>
+    {% for post in posts %}
+      <li>
+        {{ post.title }} ({% if post.published %}δημοσιευμένο{% else %}πρόχειρο{% endif %})
+        <a href="{% url 'post_update' post.pk %}">Αλλαγή</a>
+        <a href="{% url 'post_delete' post.pk %}">Διαγραφή</a>
+      </li>
+    {% empty %}
+      <li>Δεν έχεις γράψει τίποτα ακόμα.</li>
+    {% endfor %}
+  </ul>
+  {% include "_pagination.html" %}
+{% endblock %}
+```
+
+Στο `templates/base.html`, δίπλα στο link «Νέο post», πρόσθεσε:
+
+```html title="templates/base.html — δίπλα στο «Νέο post»"
+<a href="{% url 'my_posts' %}">Τα posts μου</a>
+```
+
+Στο `post_detail.html`, πάνω από τα σχόλια, δείξε τα κουμπιά μόνο στον συγγραφέα:
+
+```html title="blog/templates/blog/post_detail.html — πάνω από τα σχόλια"
+{% if post.author == user %}
+  <p>
+    <a href="{% url 'post_update' post.pk %}">Αλλαγή</a>
+    <a href="{% url 'post_delete' post.pk %}">Διαγραφή</a>
+  </p>
+{% endif %}
+```
+
+Θυμήσου: αυτό το `if` είναι μόνο για εμφάνιση. Η προστασία είναι στο `OwnPostsMixin`.
+
+## Βήμα 3: Pagination
+
+Με 5.000 posts δεν θέλεις να τα στέλνεις όλα μαζί. Το `paginate_by = 5` χωρίζει ήδη τη λίστα, και η σελίδα διαλέγεται με `?page=2`. Λείπουν τα links:
+
+```html title="templates/_pagination.html"
+{% if page_obj.has_other_pages %}
+  <nav aria-label="Σελίδες">
+    {% if page_obj.has_previous %}
+      <a href="{% querystring page=page_obj.previous_page_number %}">Προηγούμενη</a>
+    {% endif %}
+    <span>Σελίδα {{ page_obj.number }} από {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}
+      <a href="{% querystring page=page_obj.next_page_number %}">Επόμενη</a>
+    {% endif %}
+  </nav>
+{% endif %}
+```
+
+Το `{% querystring %}` (από το Django 5.1) αλλάζει μόνο το `page` και κρατά τα υπόλοιπα. Αν ψάχνεις `?q=django`, η επόμενη σελίδα γίνεται `?q=django&page=2`. Με σκέτο `?page=2` θα χανόταν η αναζήτηση.
+
+Βάλ' το στο τέλος της λίστας, πριν από το τελευταίο `{% endblock %}`:
+
+```html title="blog/templates/blog/post_list.html — πριν το τελευταίο endblock"
+{% include "_pagination.html" %}
+```
+
+<PredictOutput
+  title="Ποιος βλέπει τι;"
+  code={`# Το post 6 ανήκει στον Νίκο. Συνδεδεμένη είναι η Άννα.
+# Η Άννα ανοίγει: /posts/6/edit/`}
+  options={["200: βλέπει τη φόρμα", "403 Forbidden", "404 Not Found", "Πηγαίνει στο login"]}
+  correctOptionIndex={2}
+  answer="404 Not Found"
+  explanation="Το OwnPostsMixin ψάχνει μόνο στα posts της Άννας. Το 6 δεν είναι ανάμεσά τους, άρα 404. Έτσι δεν μαθαίνει καν ότι το post υπάρχει."
+/>
+
+## Αν κάτι δεν δουλεύει
+
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| `as_view() takes 1 positional argument` | Έγραψες `views.PostListView` χωρίς `.as_view()` |
+| `The included URLconf ... does not appear to have any patterns` | Έβαλες `reverse` αντί για `reverse_lazy` |
+| `NOT NULL constraint failed: blog_post.author_id` | Ξέχασες το `form_valid` στο create |
+| `UnorderedObjectListWarning` | Χωρίζεις σε σελίδες λίστα χωρίς `ordering` |
+| 404 στο δικό σου post | Είσαι συνδεδεμένος με άλλον χρήστη |
+
+## Πώς απαντάς στη συνέντευξη
+
+«How do you make sure users can only edit their own objects?»
+
+> Authentication is not enough, because a logged-in user can change the ID in the URL — that is an IDOR vulnerability. I scope the queryset to the current user, for example `Post.objects.filter(author=request.user)`, inside `get_queryset`, and share it through a mixin so update and delete both inherit it. Objects that belong to someone else return 404, which also avoids revealing that they exist. I set the author on the server in `form_valid`, never from the form, and I cover the rule with a test.
+
+<Flashcards
+  title="CRUD & ownership — κάρτες επανάληψης"
+  cards={[
+    {
+      question: "Τι είναι το IDOR;",
+      answer: "Όταν ένας χρήστης αλλάζει το id στη διεύθυνση και φτάνει σε δεδομένα άλλου, επειδή ο server δεν ελέγχει σε ποιον ανήκουν."
+    },
+    {
+      question: "Πώς το αποτρέπεις σε UpdateView και DeleteView;",
+      answer: "Με get_queryset που επιστρέφει μόνο τα objects του request.user. Για όλα τα άλλα ο χρήστης παίρνει 404."
+    },
+    {
+      question: "Πού βάζεις τον author σε CreateView;",
+      answer: "Στο form_valid: form.instance.author = self.request.user και μετά super().form_valid(form)."
+    },
+    {
+      question: "Γιατί reverse_lazy σε success_url;",
+      answer: "Γιατί η τιμή υπολογίζεται όταν φορτώνει η class, πριν είναι έτοιμα τα URLs. Το lazy περιμένει μέχρι να χρειαστεί."
+    },
+    {
+      question: "Τι κάνει το paginate_by;",
+      answer: "Χωρίζει το αποτέλεσμα ενός ListView σε σελίδες και δίνει στο template το page_obj."
+    }
+  ]}
+/>
+
+<Exercise
+  question="Ένα update view έχει LoginRequiredMixin και model = Post, χωρίς get_queryset. Είναι ασφαλές;"
+  options={[
+    "Ναι, αφού απαιτεί login.",
+    "Όχι. Κάθε συνδεδεμένος χρήστης μπορεί να αλλάξει οποιοδήποτε post αλλάζοντας το id στο URL.",
+    "Ναι, αν έχεις κρύψει το κουμπί «Αλλαγή»."
+  ]}
+  correctOptionIndex={1}
+  explanation="Σωστά. Το login απαντά στο «ποιος είσαι». Λείπει ο έλεγχος «είναι δικό σου;»."
+/>
+
+<TrainingLab
+  title="Διαγραφή σχολίων με σωστούς κανόνες"
+  scenario="Ένα σχόλιο μπορεί να το σβήσει μόνο όποιος το έγραψε. Χρησιμοποίησε ό,τι έμαθες, χωρίς να επαναλάβεις τον κανόνα."
+  outcomes={[
+    "Να γράφεις CBV με δικό σου get_queryset.",
+    "Να προστατεύεις δεδομένα ανά ιδιοκτήτη.",
+    "Να δοκιμάζεις το blog σαν κακόβουλος χρήστης."
+  ]}
+  steps={[
+    "Φτιάξε CommentDeleteView που ψάχνει μόνο στα σχόλια του request.user.",
+    "Γράψε get_success_url που επιστρέφει στη σελίδα του post (υπόδειξη: self.object.post_id).",
+    "Δείξε το link «Διαγραφή» μόνο στον συγγραφέα του σχολίου.",
+    "Συνδέσου με άλλον χρήστη και γράψε με το χέρι το URL διαγραφής.",
+    "Πρόσθεσε αρκετά posts ώστε να βγουν τρεις σελίδες και δοκίμασε αναζήτηση μαζί με σελίδες."
+  ]}
+  checkpoints={[
+    "Το ξένο σχόλιο δίνει 404.",
+    "Η διαγραφή γίνεται μόνο με POST.",
+    "Η αναζήτηση δεν χάνεται όταν αλλάζεις σελίδα."
+  ]}
+  mistakes={[
+    "Να θεωρείς ότι το κρυμμένο κουμπί προστατεύει.",
+    "Να διαγράφεις με GET.",
+    "Να γράφεις τον ίδιο έλεγχο ιδιοκτησίας σε κάθε view ξεχωριστά."
+  ]}
+  mastery="Το μάθημα έχει πετύχει όταν, βλέποντας οποιοδήποτε URL με id, ρωτάς αμέσως «και αν αλλάξω τον αριθμό;»."
+/>

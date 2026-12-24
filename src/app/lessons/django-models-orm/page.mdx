@@ -1,154 +1,391 @@
 # Models, ORM & Migrations
 
-Το Django ORM είναι από τα καλύτερα στον κόσμο: ορίζεις models σε Python και το Django φτιάχνει το schema, τα queries και τις σχέσεις. Αλλά πρέπει να ξέρεις τι τρέχει από κάτω — ειδικά το N+1.
+Στο προηγούμενο μάθημα τα posts ήταν μια λίστα μέσα στον κώδικα. Τώρα θα τα αποθηκεύσουμε σε **βάση δεδομένων**, ώστε να μένουν όταν κλείνει ο server και να αλλάζουν χωρίς να πειράζεις κώδικα.
 
-## Ορισμός model
+Δεν χρειάζεται να ξέρεις SQL. Γράφεις Python classes και το Django μιλάει με τη βάση για σένα.
 
-```python
-# blog/models.py
+## Τι θα μπορείς στο τέλος
+
+- να περιγράφεις τα δεδομένα σου με models,
+- να δημιουργείς και να αλλάζεις πίνακες με migrations,
+- να αποθηκεύεις, να βρίσκεις και να διαγράφεις εγγραφές,
+- να συνδέεις posts, συγγραφείς, σχόλια και tags,
+- να αναγνωρίζεις το πρόβλημα N+1.
+
+## Η βασική ιδέα
+
+Μια βάση μοιάζει με αρχείο Excel: έχει πίνακες, στήλες και γραμμές.
+
+| Στη βάση | Στην Python |
+|---|---|
+| Πίνακας | μια class (**model**) |
+| Στήλη | ένα πεδίο της class |
+| Γραμμή | ένα object αυτής της class |
+
+Αυτή η μετάφραση ανάμεσα σε Python objects και πίνακες λέγεται **ORM** (Object-Relational Mapper).
+
+## Βήμα 1: Ο δικός μας χρήστης, πριν από όλα
+
+Το Django έχει έτοιμο χρήστη. Αν όμως αργότερα θέλεις να του προσθέσεις, π.χ., φωτογραφία, η αλλαγή στη μέση ενός project είναι δύσκολη. Γι' αυτό **πριν το πρώτο `migrate`** φτιάχνουμε τον δικό μας, ίδιο προς το παρόν με τον έτοιμο. Είναι σαν να αφήνεις ένα άδειο συρτάρι για το μέλλον.
+
+```bash
+python manage.py startapp accounts
+```
+
+```python title="accounts/models.py"
+from django.contrib.auth.models import AbstractUser
+
+
+class User(AbstractUser):
+    pass
+```
+
+Το `User(AbstractUser)` σημαίνει «ο `User` κληρονομεί ό,τι έχει ο έτοιμος χρήστης». Το `pass` σημαίνει «δεν προσθέτω τίποτα ακόμα».
+
+Δήλωσε το app και πες στο Django να χρησιμοποιεί αυτόν τον χρήστη:
+
+```python title="config/settings.py — μόνο το INSTALLED_APPS"
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "accounts",
+    "blog",
+]
+```
+
+```python title="config/settings.py — πρόσθεσε στο τέλος"
+AUTH_USER_MODEL = "accounts.User"
+```
+
+> **Έτρεξες ήδη `migrate`;** Αφού το project είναι άδειο, σταμάτα τον server, σβήσε το αρχείο `db.sqlite3` και συνέχισε. Σε project με πραγματικά δεδομένα **δεν** σβήνεις ποτέ τη βάση.
+
+## Βήμα 2: Το πρώτο model
+
+```python title="blog/models.py"
+from django.conf import settings
 from django.db import models
+
 
 class Post(models.Model):
     title = models.CharField(max_length=200)
     body = models.TextField()
-    author = models.ForeignKey("auth.User", on_delete=models.CASCADE, related_name="posts")
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="posts",
+    )
     published = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
 
     def __str__(self):
         return self.title
 ```
 
-Κάθε model class → πίνακας. Κάθε field → στήλη. Το Django προσθέτει αυτόματα ένα `id` primary key.
+Γραμμή-γραμμή:
 
-## Migrations — version control του schema
+- **`CharField(max_length=200)`**: μικρό κείμενο με όριο.
+- **`TextField()`**: μεγάλο κείμενο.
+- **`ForeignKey(...)`**: δείχνει σε μια γραμμή **άλλου** πίνακα. Κάθε post έχει έναν author.
+- **`on_delete=models.CASCADE`**: αν διαγραφεί ο author, διαγράφονται και τα posts του.
+- **`related_name="posts"`**: από τον χρήστη βρίσκεις τα posts του με `user.posts`.
+- **`BooleanField(default=False)`**: ναι ή όχι. Κάθε νέο post ξεκινά ως πρόχειρο.
+- **`DateTimeField(auto_now_add=True)`**: συμπληρώνεται μόνο του τη στιγμή της δημιουργίας.
+- **`ordering = ["-created_at"]`**: το `-` σημαίνει φθίνουσα σειρά, άρα τα πιο νέα πρώτα.
+- **`__str__`**: πώς φαίνεται το post όταν τυπώνεται. Χωρίς αυτό θα έβλεπες `Post object (1)`.
+
+Το Django προσθέτει μόνο του και ένα `id`, έναν μοναδικό αριθμό για κάθε γραμμή. Θα το δεις και ως `pk` (primary key).
+
+## Βήμα 3: Migrations
+
+Έγραψες την class, αλλά ο πίνακας δεν υπάρχει ακόμα. Χρειάζονται **δύο** εντολές:
 
 ```bash
-python manage.py makemigrations   # φτιάχνει migration files από τα model changes
-python manage.py migrate          # τα εφαρμόζει στη βάση
+python manage.py makemigrations
+python manage.py migrate
 ```
 
-Δύο βήματα: το `makemigrations` **παράγει** τα migrations από τις αλλαγές στα models· το `migrate` τα **εφαρμόζει**. Τα migration files μπαίνουν στο git, ώστε η ομάδα να έχει ίδιο schema.
+- **`makemigrations`**: συγκρίνει τα models με την τελευταία τους εικόνα και **γράφει οδηγίες** σε ένα αρχείο, π.χ. `blog/migrations/0001_initial.py`.
+- **`migrate`**: **εκτελεί** τις οδηγίες στη βάση.
 
-## QuerySets — το ORM API
+Σαν ανακαίνιση: το πρώτο φτιάχνει το σχέδιο και το δεύτερο φέρνει το συνεργείο.
 
-```python
-Post.objects.all()
-Post.objects.filter(published=True)
-Post.objects.filter(title__icontains="django")     # field lookups με __
-Post.objects.exclude(published=False)
-Post.objects.get(pk=1)                              # ένα (ή σφάλμα)
-Post.objects.filter(author=user).order_by("-created_at")[:10]
-Post.objects.count()
+> Κάθε φορά που αλλάζεις πεδία στο `models.py`, τρέχεις και τις δύο. Τα αρχεία migrations μπαίνουν στο git, για να έχουν όλοι στην ομάδα την ίδια βάση.
+
+## Βήμα 4: Παίξε με τα δεδομένα
+
+Το **Django shell** είναι η γνωστή Python, συνδεδεμένη με το project σου:
+
+```bash
+python manage.py shell
 ```
 
-Τα **field lookups** με διπλό underscore (`title__icontains`, `created_at__gte`) είναι το κλειδί: εκφράζουν WHERE conditions χωρίς SQL.
+Τα models σου φορτώνονται αυτόματα. Σε Django παλαιότερο από 5.2 γράφεις πρώτα `from accounts.models import User` και `from blog.models import Post`.
 
-## Lazy evaluation — σημαντικό
+**Δημιουργία:**
 
-Τα QuerySets είναι **lazy**: δεν χτυπούν τη βάση μέχρι να τα χρειαστείς (iteration, list, len). Έτσι μπορείς να τα «χτίζεις» σταδιακά:
-
-```python
-qs = Post.objects.filter(published=True)   # κανένα query ακόμα
-qs = qs.order_by("-created_at")            # ακόμα τίποτα
-for post in qs:                            # ΕΔΩ τρέχει το query
-    ...
+```python title="shell"
+anna = User.objects.create_user("anna", password="kalimera-2026")
+Post.objects.create(title="Γεια σου Django", body="Το πρώτο μου post", author=anna, published=True)
+Post.objects.create(title="Πρόχειρο", body="Δεν είναι έτοιμο", author=anna)
 ```
 
-## Relationships
+**Ανάγνωση:**
 
-```python
-post.author              # ForeignKey → το User object
-user.posts.all()         # reverse (μέσω related_name)
+```python title="shell"
+Post.objects.all()                              # όλα
+Post.objects.filter(published=True)             # όσα ταιριάζουν
+Post.objects.exclude(published=True)            # όσα ΔΕΝ ταιριάζουν
+Post.objects.filter(title__icontains="django")  # περιέχει τη λέξη
+Post.objects.order_by("title")[:5]              # τα 5 πρώτα αλφαβητικά
+Post.objects.count()                            # πόσα είναι
+Post.objects.get(pk=1)                          # ακριβώς ένα
+```
 
-# ManyToMany
+Το `Post.objects` είναι η πόρτα προς τον πίνακα. Τα δύο underscores στο `title__icontains` σημαίνουν «στο πεδίο `title`, με τον τρόπο `icontains`». Άλλοι τρόποι: `__startswith`, `__gte` (μεγαλύτερο ή ίσο), `__lte` (μικρότερο ή ίσο).
+
+> **`filter` ή `get`;** Το `filter` επιστρέφει πάντα συλλογή, έστω και άδεια. Το `get` θέλει **ακριβώς ένα** αποτέλεσμα. Με κανένα βγάζει `DoesNotExist` και με πολλά `MultipleObjectsReturned`.
+
+**Αλλαγή και διαγραφή:**
+
+```python title="shell"
+post = Post.objects.get(title="Πρόχειρο")
+post.title = "Έτοιμο πια"
+post.published = True
+post.save()       # χωρίς save() δεν αλλάζει τίποτα στη βάση
+
+post.delete()
+```
+
+Βγαίνεις από το shell με `exit()`.
+
+## Βήμα 5: Σχόλια και tags
+
+Υπάρχουν δύο είδη σχέσεων που θα χρησιμοποιείς συνέχεια:
+
+- **Ένα προς πολλά** (`ForeignKey`): ένα post έχει πολλά σχόλια, αλλά κάθε σχόλιο ανήκει σε ένα post.
+- **Πολλά προς πολλά** (`ManyToManyField`): ένα post έχει πολλά tags και κάθε tag υπάρχει σε πολλά posts.
+
+```python title="blog/models.py"
+from django.conf import settings
+from django.db import models
+
+
+class Tag(models.Model):
+    name = models.CharField(max_length=50, unique=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
 class Post(models.Model):
-    tags = models.ManyToManyField("Tag", related_name="posts")
+    title = models.CharField(max_length=200)
+    body = models.TextField()
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="posts",
+    )
+    tags = models.ManyToManyField(Tag, blank=True, related_name="posts")
+    published = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
 
-post.tags.add(tag)
-post.tags.all()
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return self.title
+
+
+class Comment(models.Model):
+    post = models.ForeignKey(Post, on_delete=models.CASCADE, related_name="comments")
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="comments",
+    )
+    body = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"Σχόλιο στο {self.post}"
 ```
 
-## Το N+1 problem — η #1 παγίδα
+Το `unique=True` απαγορεύει δύο tags με το ίδιο όνομα. Το `blank=True` σημαίνει ότι ένα post μπορεί να μην έχει κανένα tag.
+
+Άλλαξαν τα models, άρα:
+
+```bash
+python manage.py makemigrations
+python manage.py migrate
+```
+
+Άνοιξε ξανά το shell και ακολούθησε τις σχέσεις:
+
+```python title="shell"
+anna = User.objects.get(username="anna")
+post = Post.objects.first()
+
+post.author.username                     # από το post στον συγγραφέα
+anna.posts.all()                         # από τον συγγραφέα στα posts
+
+python = Tag.objects.create(name="python")
+post.tags.add(python)                    # σύνδεσε ένα tag
+python.posts.all()                       # όλα τα posts με αυτό το tag
+
+Comment.objects.create(post=post, author=anna, body="Ωραίο!")
+post.comments.count()
+
+Post.objects.filter(author__username="anna")   # φίλτρο ΜΕΣΑ από σχέση
+```
+
+## Τα QuerySets είναι «τεμπέλικα»
+
+Το αποτέλεσμα του `filter()` λέγεται **QuerySet**. Δεν πηγαίνει στη βάση μέχρι να χρειαστείς πραγματικά τα δεδομένα:
 
 ```python
-# ❌ N+1: 1 query για posts + 1 ΑΝΑ post για author
-for post in Post.objects.all():
-    print(post.author.username)   # κρυφό query κάθε φορά!
+posts = Post.objects.filter(published=True)   # καμία επίσκεψη στη βάση
+posts = posts.order_by("title")               # ούτε τώρα
+for post in posts:                            # ΤΩΡΑ, μία φορά
+    print(post.title)
+```
 
-# ✅ select_related: JOIN, για ForeignKey/OneToOne (1 query)
+Μπορείς λοιπόν να χτίζεις ένα query λίγο-λίγο χωρίς κόστος.
+
+## Το πρόβλημα N+1
+
+Αυτό είναι το πιο συχνό λάθος ταχύτητας στο Django, και το ρωτάνε πολύ στις συνεντεύξεις.
+
+```python
+for post in Post.objects.all():      # 1 query για τα posts
+    print(post.author.username)      # +1 query για ΚΑΘΕ post
+```
+
+Με 100 posts κάνεις 101 επισκέψεις στη βάση. Σαν να πηγαίνεις στο σούπερ μάρκετ μία φορά για κάθε προϊόν της λίστας. Η λύση είναι να ζητήσεις από την αρχή όσα θα χρειαστείς:
+
+```python
+Post.objects.select_related("author")      # ForeignKey: φέρνει ΕΝΑ σχετικό object
+Post.objects.prefetch_related("tags")      # ManyToMany ή ανάποδη σχέση: φέρνει ΠΟΛΛΑ
+```
+
+- **`select_related`**: ενώνει τους πίνακες και τα φέρνει όλα με **1** query.
+- **`prefetch_related`**: κάνει **1 επιπλέον** query για όλα τα σχετικά μαζί.
+
+Δες το μόνος σου μετρώντας τα queries στο shell:
+
+```python title="shell"
+from django.db import connection, reset_queries
+
+reset_queries()
+for post in Post.objects.all():
+    print(post.author.username)
+print(len(connection.queries))     # 1 + όσα τα posts
+
+reset_queries()
 for post in Post.objects.select_related("author"):
     print(post.author.username)
-
-# ✅ prefetch_related: ξεχωριστό query, για ManyToMany/reverse
-for post in Post.objects.prefetch_related("tags"):
-    print([t.name for t in post.tags.all()])
+print(len(connection.queries))     # 1
 ```
 
-Κανόνας μνήμης: **`select_related`** για «προς τα έξω» single relations (ForeignKey) μέσω JOIN· **`prefetch_related`** για «προς τα μέσα» πολλαπλά (ManyToMany, reverse) με δεύτερο query. Ρωτιέται σχεδόν σε κάθε Django συνέντευξη.
+<PredictOutput
+  title="Πόσα queries;"
+  code={`# Υπάρχουν 20 posts
+for post in Post.objects.select_related("author"):
+    print(post.author.username, post.tags.count())`}
+  options={["1", "2", "21", "41"]}
+  correctOptionIndex={2}
+  answer="21"
+  explanation="1 query για τα posts μαζί με τους authors, και άλλα 20 γιατί το post.tags.count() ρωτά τη βάση για κάθε post. Το select_related έλυσε μόνο τους authors."
+/>
+
+## Αν κάτι δεν δουλεύει
+
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| `no such table: blog_post` | Ξέχασες το `migrate` |
+| `No changes detected` | Δεν αποθήκευσες το αρχείο ή λείπει το app από το `INSTALLED_APPS` |
+| `InconsistentMigrationHistory` | Έκανες `migrate` πριν ορίσεις το `AUTH_USER_MODEL`. Δες το Βήμα 1 |
+| `NOT NULL constraint failed: blog_post.author_id` | Αποθηκεύεις post χωρίς author |
 
 ## Πώς απαντάς στη συνέντευξη
 
 «How do you avoid N+1 queries in Django?»
 
-> N+1 happens when I loop a queryset and access a related object inside — Django fires one extra query per row. I fix it with `select_related` for ForeignKey/OneToOne, which adds a SQL JOIN and resolves in one query, and `prefetch_related` for ManyToMany and reverse relations, which runs a second query and joins in Python. I also rely on querysets being lazy, so I can compose filters without hitting the database until I iterate. Migrations are my schema version control: `makemigrations` generates them from model changes, `migrate` applies them, and they're committed so the whole team shares one schema.
+> N+1 happens when I loop over a queryset and touch a related object, so Django fires one extra query per row. For ForeignKey and OneToOne I use `select_related`, which adds a SQL JOIN. For ManyToMany and reverse relations I use `prefetch_related`, which runs one extra query and joins the results in Python. Querysets are lazy, so I can compose filters freely, and I check the query count with Debug Toolbar or `assertNumQueries` in tests.
 
 <Flashcards
-  title="Django ORM — interview drills"
+  title="Django ORM — κάρτες επανάληψης"
   cards={[
     {
-      question: "select_related vs prefetch_related;",
-      answer: "select_related: για ForeignKey/OneToOne — κάνει SQL JOIN, ΕΝΑ query. prefetch_related: για ManyToMany/reverse — δεύτερο query και ένωση στην Python. Και τα δύο λύνουν N+1, για διαφορετικούς τύπους σχέσεων."
+      question: "makemigrations και migrate: ποια η διαφορά;",
+      answer: "Το makemigrations γράφει τις οδηγίες αλλαγής σε αρχείο. Το migrate τις εκτελεί στη βάση. Χρειάζονται και τα δύο, με αυτή τη σειρά."
     },
     {
-      question: "makemigrations vs migrate;",
-      answer: "makemigrations: ΠΑΡΑΓΕΙ migration files διαβάζοντας τις αλλαγές στα models. migrate: ΕΦΑΡΜΟΖΕΙ τα migration files στη βάση. Δύο βήματα. Τα migration files μπαίνουν στο git για κοινό schema."
+      question: "filter() ή get();",
+      answer: "Το filter() επιστρέφει συλλογή, ακόμα και άδεια. Το get() επιστρέφει ακριβώς ένα object και βγάζει σφάλμα αν βρει κανένα ή πολλά."
     },
     {
-      question: "Τι σημαίνει ότι τα QuerySets είναι lazy;",
-      answer: "Δεν χτυπούν τη βάση μέχρι να τα 'υλοποιήσεις' (iteration, list(), len(), slicing με βήμα). Έτσι μπορείς να αλυσιδώνεις filter/order_by χωρίς ενδιάμεσα queries — το SQL τρέχει μία φορά στο τέλος."
+      question: "ForeignKey ή ManyToManyField;",
+      answer: "ForeignKey: κάθε σχόλιο ανήκει σε ένα post. ManyToManyField: ένα post έχει πολλά tags και ένα tag υπάρχει σε πολλά posts."
     },
     {
-      question: "Τι είναι τα field lookups (__);",
-      answer: "Σύνταξη για WHERE conditions: title__icontains='x', created_at__gte=date, author__username='y' (μέσω σχέσης). Το διπλό underscore εκφράζει operators/joins χωρίς να γράφεις SQL."
+      question: "select_related ή prefetch_related;",
+      answer: "select_related για ForeignKey/OneToOne, με JOIN σε ένα query. prefetch_related για ManyToMany και ανάποδες σχέσεις, με ένα επιπλέον query."
+    },
+    {
+      question: "Τι σημαίνει ότι ένα QuerySet είναι lazy;",
+      answer: "Δεν πηγαίνει στη βάση μέχρι να χρειαστείς τα δεδομένα, π.χ. σε for, list() ή len()."
     }
   ]}
 />
 
 <Exercise
-  question="Έχεις λίστα posts και θες να δείξεις το username του author καθενός χωρίς N+1. Τι χρησιμοποιείς;"
+  question="Πρόσθεσες ένα πεδίο στο Post και έτρεξες μόνο makemigrations. Τι ισχύει;"
   options={[
-    "Post.objects.all() και ένα loop.",
-    "Post.objects.select_related('author') — κάνει JOIN και φέρνει τα authors σε ένα query.",
-    "Περισσότερα migrations."
+    "Η στήλη υπάρχει ήδη στη βάση.",
+    "Υπάρχει το αρχείο με τις οδηγίες, αλλά η βάση δεν άλλαξε ακόμα. Θέλει και migrate.",
+    "Το Django θα το κάνει μόνο του στο επόμενο runserver."
   ]}
   correctOptionIndex={1}
-  explanation="Σωστά. Το select_related είναι για ForeignKey σχέσεις και λύνει το N+1 με ένα SQL JOIN."
+  explanation="Σωστά. Το makemigrations φτιάχνει το σχέδιο και το migrate το εφαρμόζει."
 />
 
 <TrainingLab
-  title="Χτίσε data layer χωρίς N+1"
-  scenario="Μοντελοποίησε posts, authors και tags με models & migrations, και γράψε queries που αποφεύγουν το N+1 με select_related/prefetch_related."
+  title="Γέμισε το blog και κάνε ερωτήσεις"
+  scenario="Χρησιμοποίησε το shell για να βάλεις δεδομένα και να απαντήσεις σε ερωτήσεις μόνο με ORM."
   outcomes={[
-    "Να ορίζεις models με σχέσεις και να τα μεταφράζεις σε migrations.",
-    "Να γράφεις QuerySets με field lookups.",
-    "Να εντοπίζεις και να λύνεις N+1."
+    "Να δημιουργείς εγγραφές με σχέσεις.",
+    "Να βρίσκεις δεδομένα με filter και lookups.",
+    "Να μετράς και να μειώνεις τα queries."
   ]}
   steps={[
-    "Όρισε Post (ForeignKey author) και Tag (ManyToMany).",
-    "makemigrations + migrate.",
-    "Γράψε λίστα posts με author — πρώτα με N+1, μετά με select_related.",
-    "Χρησιμοποίησε prefetch_related για τα tags και μέτρα τα queries (django-debug-toolbar)."
+    "Φτιάξε δεύτερο χρήστη και τουλάχιστον πέντε posts, τρία από αυτά δημοσιευμένα.",
+    "Φτιάξε τρία tags και σύνδεσέ τα με posts.",
+    "Βρες τα δημοσιευμένα posts ενός συγκεκριμένου χρήστη.",
+    "Βρες όλα τα posts με το tag python (υπόδειξη: tags__name).",
+    "Τύπωσε τίτλο και συγγραφέα για κάθε post, πρώτα χωρίς και μετά με select_related, και μέτρα τα queries."
   ]}
   checkpoints={[
-    "Τα migrations εφαρμόζονται καθαρά.",
-    "Η λίστα με author κάνει σταθερό αριθμό queries.",
-    "Τα tags φορτώνονται με prefetch_related."
+    "Τα δεδομένα υπάρχουν ακόμα αφού κλείσεις και ανοίξεις το shell.",
+    "Κάθε ερώτηση απαντιέται με μία γραμμή ORM.",
+    "Με select_related τα queries έγιναν ένα."
   ]}
   mistakes={[
-    "Να ακουμπάς σχέσεις σε loop χωρίς select/prefetch.",
-    "Να χρησιμοποιείς select_related για ManyToMany (θέλει prefetch).",
-    "Να αλλάζεις schema με το χέρι αντί για migration."
+    "Να αλλάζεις ένα object και να ξεχνάς το save().",
+    "Να χρησιμοποιείς get() εκεί που μπορεί να υπάρχουν πολλά αποτελέσματα.",
+    "Να σβήνεις αρχεία migrations για να «φτιάξει» κάτι."
   ]}
-  mastery="Το μάθημα έχει πετύχει όταν σχεδιάζεις models και γράφεις queries που δεν εκρήγνυνται σε N+1 καθώς μεγαλώνουν τα δεδομένα."
+  mastery="Το μάθημα έχει πετύχει όταν προσθέτεις ένα πεδίο, κάνεις migrate και φιλτράρεις με αυτό χωρίς να κοιτάς οδηγίες."
 />

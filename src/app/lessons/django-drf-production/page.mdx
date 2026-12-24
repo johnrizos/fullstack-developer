@@ -1,179 +1,367 @@
-# REST APIs (DRF) & Production
+# REST APIs με Django REST Framework
 
-Όταν το frontend είναι React/mobile, το Django σερβίρει **JSON** μέσω του **Django REST Framework (DRF)** — το de-facto standard για APIs στο Django. Κλείνουμε το track με DRF και production setup.
+Μέχρι τώρα το Django έστελνε έτοιμο HTML. Μια εφαρμογή React ή ένα κινητό όμως δεν θέλει HTML, θέλει **τα δεδομένα**. Θα δώσουμε στο blog ένα API, με τους ίδιους κανόνες ασφαλείας.
 
-## Setup
+## Τι θα μπορείς στο τέλος
+
+- να εξηγείς τι είναι ένα REST API,
+- να μετατρέπεις models σε JSON με serializers,
+- να στήνεις πλήρες CRUD με ViewSet και router,
+- να προστατεύεις το API με token και ιδιοκτησία.
+
+## Τι είναι ένα REST API
+
+Ένα API είναι σελίδες για **προγράμματα**. Επιστρέφει JSON, που μοιάζει πολύ με dictionary της Python:
+
+```json
+{ "id": 5, "title": "Γεια σου Django", "author": "anna" }
+```
+
+Στο REST το URL λέει **ποιο πράγμα** και η μέθοδος λέει **τι θέλεις να κάνεις**:
+
+| Request | Σημαίνει | Απάντηση |
+|---|---|---|
+| `GET /api/posts/` | Δώσε μου τη λίστα | 200 |
+| `POST /api/posts/` | Φτιάξε νέο | 201 |
+| `GET /api/posts/5/` | Δώσε μου το 5 | 200 |
+| `PATCH /api/posts/5/` | Άλλαξε κάτι στο 5 | 200 |
+| `DELETE /api/posts/5/` | Σβήσε το 5 | 204 |
+
+## Βήμα 1: Εγκατάσταση
+
+Το **Django REST Framework** (DRF) είναι η καθιερωμένη βιβλιοθήκη για APIs σε Django:
 
 ```bash
-pip install djangorestframework
+python -m pip install djangorestframework
 ```
 
-```python
-# settings.py
-INSTALLED_APPS = [..., "rest_framework"]
+```python title="config/settings.py — μόνο το INSTALLED_APPS"
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "rest_framework",
+    "rest_framework.authtoken",
+    "accounts",
+    "blog",
+]
 ```
 
-## Serializers — το σχήμα του JSON
-
-Ο serializer μετατρέπει models ↔ JSON και κάνει validation (το αντίστοιχο των API Resources + Form):
-
-```python
-# blog/serializers.py
-from rest_framework import serializers
-from .models import Post
-
-class PostSerializer(serializers.ModelSerializer):
-    author = serializers.ReadOnlyField(source="author.username")
-
-    class Meta:
-        model = Post
-        fields = ["id", "title", "body", "author", "created_at"]
-        read_only_fields = ["author", "created_at"]
-```
-
-Ελέγχεις **ακριβώς** ποια πεδία βγαίνουν/μπαίνουν — δεν εκθέτεις internal πεδία.
-
-## Views: APIView vs ViewSets
-
-```python
-# function-based με decorator
-from rest_framework.decorators import api_view
-from rest_framework.response import Response
-
-@api_view(["GET", "POST"])
-def post_list(request):
-    if request.method == "GET":
-        posts = Post.objects.all()
-        return Response(PostSerializer(posts, many=True).data)
-    serializer = PostSerializer(data=request.data)
-    serializer.is_valid(raise_exception=True)
-    serializer.save(author=request.user)
-    return Response(serializer.data, status=201)
-```
-
-```python
-# ViewSet: όλο το CRUD με ελάχιστο κώδικα
-from rest_framework import viewsets
-
-class PostViewSet(viewsets.ModelViewSet):
-    queryset = Post.objects.all()
-    serializer_class = PostSerializer
-```
-
-```python
-# urls.py — router φτιάχνει αυτόματα τα CRUD routes
-from rest_framework.routers import DefaultRouter
-
-router = DefaultRouter()
-router.register("posts", PostViewSet)
-urlpatterns = [path("api/", include(router.urls))]
-```
-
-Ένα `ModelViewSet` + router σου δίνει **όλα** τα REST endpoints (list/create/retrieve/update/destroy) με σωστά status codes — το αντίστοιχο του `apiResource`.
-
-## Authentication & permissions
-
-```python
-# settings.py
+```python title="config/settings.py — πρόσθεσε στο τέλος"
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.TokenAuthentication"],
-    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.SessionAuthentication",
+        "rest_framework.authentication.TokenAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticatedOrReadOnly",
+    ],
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "PAGE_SIZE": 10,
 }
 ```
 
-```python
-from rest_framework.permissions import IsAuthenticatedOrReadOnly
+Με αυτά, από προεπιλογή ο καθένας διαβάζει αλλά μόνο συνδεδεμένοι γράφουν, και οι λίστες έρχονται ανά 10.
 
-class PostViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticatedOrReadOnly]
-```
-
-Ο client στέλνει `Authorization: Token <token>`. Το DRF χειρίζεται auth & permissions δηλωτικά, ανά view.
-
-## Production checklist
-
-```python
-# settings.py — ξεχώρισε ανά περιβάλλον, secrets από env
-import os
-DEBUG = os.environ.get("DEBUG") == "1"
-SECRET_KEY = os.environ["SECRET_KEY"]
-ALLOWED_HOSTS = os.environ.get("ALLOWED_HOSTS", "").split(",")
-```
+Το `authtoken` έχει δικό του πίνακα, οπότε:
 
 ```bash
-python manage.py collectstatic   # μάζεψε static files
 python manage.py migrate
-gunicorn config.wsgi             # production WSGI server (όχι runserver!)
 ```
 
-Production essentials:
+## Βήμα 2: Serializer
 
-- `DEBUG = False`, `SECRET_KEY` & secrets από **environment**, σωστό `ALLOWED_HOSTS`.
-- `gunicorn`/`uvicorn` πίσω από nginx — **ποτέ** `runserver` σε production.
-- `collectstatic` + static serving, HTTPS, logging/monitoring.
+Ο **serializer** είναι ο μεταφραστής ανάμεσα σε Python objects και JSON. Αν ξέρεις το `ModelForm`, τον ξέρεις ήδη: ίδια ιδέα, με JSON αντί για HTML.
+
+```python title="blog/serializers.py"
+from rest_framework import serializers
+
+from .models import Post, Tag
+
+
+class PostSerializer(serializers.ModelSerializer):
+    author = serializers.ReadOnlyField(source="author.username")
+    tags = serializers.SlugRelatedField(
+        many=True, slug_field="name", queryset=Tag.objects.all(), required=False
+    )
+
+    class Meta:
+        model = Post
+        fields = ["id", "title", "body", "author", "tags", "published", "created_at"]
+
+    def validate_title(self, value):
+        if len(value) < 5:
+            raise serializers.ValidationError("Ο τίτλος θέλει τουλάχιστον 5 χαρακτήρες.")
+        return value
+```
+
+- **`fields`**: μόνο αυτά φεύγουν προς τα έξω. Γράφε τα πάντα ονομαστικά, για να μη διαρρεύσει κάτι κατά λάθος.
+- **`ReadOnlyField`**: ο client βλέπει τον author αλλά δεν μπορεί να τον ορίσει.
+- **`SlugRelatedField`**: τα tags φαίνονται με το όνομά τους, `["python"]`, αντί για αριθμούς.
+- **`validate_title`**: το αντίστοιχο του `clean_title`.
+
+> Οι κανόνες της `PostForm` **δεν** ισχύουν στο API. Είναι άλλη πόρτα για τα ίδια δεδομένα. Ό,τι πρέπει να ισχύει παντού, το βάζεις και εδώ ή, ακόμα καλύτερα, σε validators πάνω στο model.
+
+## Βήμα 3: Κανόνας ιδιοκτησίας
+
+Το `IsAuthenticatedOrReadOnly` έχει το ίδιο κενό που είδαμε στα views: κάθε συνδεδεμένος μπορεί να αλλάξει post άλλου. Γράφουμε δικό μας κανόνα:
+
+```python title="blog/permissions.py"
+from rest_framework.permissions import SAFE_METHODS, BasePermission
+
+
+class IsAuthorOrReadOnly(BasePermission):
+    def has_object_permission(self, request, view, obj):
+        if request.method in SAFE_METHODS:   # GET, HEAD, OPTIONS
+            return True
+        return obj.author == request.user
+```
+
+## Βήμα 4: ViewSet και router
+
+Ένα **ViewSet** μαζεύει σε μία class όλες τις λειτουργίες του πίνακα που είδαμε στην αρχή:
+
+```python title="blog/api.py"
+from rest_framework import viewsets
+from rest_framework.permissions import IsAuthenticatedOrReadOnly
+
+from .permissions import IsAuthorOrReadOnly
+from .serializers import PostSerializer
+from .services import visible_posts
+
+
+class PostViewSet(viewsets.ModelViewSet):
+    serializer_class = PostSerializer
+    permission_classes = [IsAuthenticatedOrReadOnly, IsAuthorOrReadOnly]
+
+    def get_queryset(self):
+        posts = visible_posts(self.request.user)
+        return posts.select_related("author").prefetch_related("tags")
+
+    def perform_create(self, serializer):
+        serializer.save(author=self.request.user)
+```
+
+- **`get_queryset`**: ξαναχρησιμοποιούμε το `visible_posts`. Τα πρόχειρα των άλλων δεν φαίνονται ούτε εδώ.
+- **`perform_create`**: το αντίστοιχο του `form_valid`. Βάζει τον author από τον server. **Χωρίς αυτό κάθε POST θα έσκαγε**, γιατί το post δεν θα είχε συγγραφέα.
+- **`permission_classes`**: πρέπει να περάσουν **και οι δύο** έλεγχοι.
+
+Ο **router** φτιάχνει μόνος του όλα τα URLs:
+
+```python title="blog/api_urls.py"
+from rest_framework.authtoken.views import obtain_auth_token
+from rest_framework.routers import DefaultRouter
+
+from django.urls import include, path
+
+from .api import PostViewSet
+
+router = DefaultRouter()
+router.register("posts", PostViewSet, basename="api-post")
+
+urlpatterns = [
+    path("token/", obtain_auth_token, name="api_token"),
+    path("", include(router.urls)),
+]
+```
+
+```python title="config/urls.py"
+from django.conf import settings
+from django.conf.urls.static import static
+from django.contrib import admin
+from django.urls import include, path
+
+urlpatterns = [
+    path("admin/", admin.site.urls),
+    path("accounts/", include("accounts.urls")),
+    path("accounts/", include("django.contrib.auth.urls")),
+    path("api/", include("blog.api_urls")),
+    path("", include("blog.urls")),
+]
+
+urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+```
+
+Άνοιξε στον browser το `http://127.0.0.1:8000/api/posts/`. Το DRF σου δείχνει μια έτοιμη σελίδα όπου μπορείς να δοκιμάσεις το API, ακόμα και να φτιάξεις post αν είσαι συνδεδεμένος.
+
+## Βήμα 5: Token για άλλα προγράμματα
+
+Ένα κινητό δεν έχει τη σελίδα login σου. Στέλνει μία φορά όνομα και κωδικό, παίρνει ένα **token**, και μετά στέλνει αυτό σε κάθε request. Σαν βραχιολάκι εισόδου.
+
+Δοκίμασέ το με ένα μικρό πρόγραμμα. Θέλει `python -m pip install requests` και τον server ανοιχτό σε άλλο terminal:
+
+```python title="try_api.py"
+import requests
+
+BASE = "http://127.0.0.1:8000/api"
+
+# 1. Πάρε token. Βάλε δικό σου χρήστη και κωδικό.
+login = requests.post(f"{BASE}/token/", json={"username": "anna", "password": "kalimera-2026"})
+token = login.json()["token"]
+headers = {"Authorization": f"Token {token}"}
+
+# 2. Φτιάξε post
+created = requests.post(
+    f"{BASE}/posts/",
+    json={"title": "Από το API", "body": "Γεια!", "published": True},
+    headers=headers,
+)
+print(created.status_code, created.json())        # 201
+
+# 3. Διάβασε τη λίστα, χωρίς token
+posts = requests.get(f"{BASE}/posts/").json()
+print(posts["count"], [post["title"] for post in posts["results"]])
+
+# 4. Προσπάθησε να γράψεις χωρίς token
+print(requests.post(f"{BASE}/posts/", json={"title": "Όχι εδώ"}).status_code)   # 401 ή 403
+```
+
+Το token ανοίγει τον λογαριασμό όπως ο κωδικός. Δεν μπαίνει στο git και ταξιδεύει μόνο με HTTPS.
+
+> Για εφαρμογή React στο **ίδιο** domain προτίμησε το session με cookie, που υπάρχει ήδη. Αν το frontend είναι σε **άλλο** domain, θα χρειαστείς και το `django-cors-headers`, γιατί ο browser μπλοκάρει τέτοια requests από προεπιλογή.
+
+## Βήμα 6: Tests
+
+```python title="blog/test_api.py"
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from accounts.models import User
+
+from .models import Post
+
+
+class PostApiTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.anna = User.objects.create_user("anna", password="test-pass-123")
+        cls.nikos = User.objects.create_user("nikos", password="test-pass-123")
+        cls.post = Post.objects.create(
+            title="Της Άννας", body="...", author=cls.anna, published=True
+        )
+        cls.draft = Post.objects.create(title="Πρόχειρο", body="...", author=cls.anna)
+
+    def test_visitor_reads_only_published(self):
+        response = self.client.get("/api/posts/")
+        self.assertEqual(response.data["count"], 1)
+
+    def test_visitor_cannot_create(self):
+        response = self.client.post("/api/posts/", {"title": "Τίτλος", "body": "..."})
+        self.assertIn(response.status_code, [401, 403])
+
+    def test_author_comes_from_the_request(self):
+        self.client.force_authenticate(self.nikos)
+        response = self.client.post(
+            "/api/posts/", {"title": "Του Νίκου", "body": "...", "author": "anna"}
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["author"], "nikos")
+
+    def test_user_cannot_change_post_of_another(self):
+        self.client.force_authenticate(self.nikos)
+        response = self.client.patch(f"/api/posts/{self.post.pk}/", {"title": "Χακαρισμένο"})
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_token_login(self):
+        response = self.client.post(
+            "/api/token/", {"username": "anna", "password": "test-pass-123"}
+        )
+        self.assertIn("token", response.data)
+```
+
+## Και όταν δεν ταιριάζει το ViewSet;
+
+Για κάτι που δεν είναι CRUD, γράφεις απλή function:
+
+```python
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+
+
+@api_view(["GET"])
+def blog_stats(request):
+    return Response({"posts": Post.objects.filter(published=True).count()})
+```
+
+## Αν κάτι δεν δουλεύει
+
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| `NOT NULL constraint failed: blog_post.author_id` | Λείπει το `perform_create` |
+| `no such table: authtoken_token` | Ξέχασες το `migrate` |
+| 401 ή 403 ενώ έχεις token | Το header πρέπει να είναι ακριβώς `Authorization: Token <το token>` |
+| 400 Bad Request | Λάθος δεδομένα. Το JSON της απάντησης λέει ποιο πεδίο φταίει |
 
 ## Πώς απαντάς στη συνέντευξη
 
-«How do you build a Django REST API for production?»
+«How do you build a REST API with Django?»
 
-> I use Django REST Framework. Serializers (`ModelSerializer`) define the exact JSON schema and handle validation, so I never leak internal fields. For CRUD I use a `ModelViewSet` plus a router, which generates all REST endpoints with correct status codes; for custom logic I drop to `APIView`/`@api_view`. Auth and permissions are declarative — `TokenAuthentication` with `IsAuthenticated` defaults, overridable per view. For production I set `DEBUG=False`, read `SECRET_KEY` and config from environment, set `ALLOWED_HOSTS`, run `collectstatic` and `migrate`, and serve with gunicorn behind nginx — never `runserver`.
+> I use Django REST Framework. A `ModelSerializer` defines exactly which fields go in and out and validates input. A `ModelViewSet` with a router gives me the CRUD endpoints. I scope `get_queryset` to what the user may see, set the author in `perform_create`, and add an object-level permission so only the author can modify a post — `IsAuthenticatedOrReadOnly` alone is not enough. I paginate lists, use `select_related` and `prefetch_related` against N+1, and authenticate with sessions for a same-site frontend or tokens for other clients.
 
 <Flashcards
-  title="DRF & production — interview drills"
+  title="DRF — κάρτες επανάληψης"
   cards={[
     {
-      question: "Τι κάνει ένας DRF serializer;",
-      answer: "Μετατρέπει models ↔ JSON και κάνει validation. ModelSerializer παράγει πεδία από το model. Ορίζεις ΑΚΡΙΒΩΣ τι μπαίνει/βγαίνει (fields, read_only_fields), ώστε να μη διαρρέουν internal δεδομένα — το αντίστοιχο των API Resources + Form."
+      question: "Τι κάνει ένας serializer;",
+      answer: "Μετατρέπει objects σε JSON και το αντίστροφο, ελέγχει τα δεδομένα και ορίζει ποια πεδία εκτίθενται."
     },
     {
-      question: "ViewSet + router — τι κερδίζεις;",
-      answer: "ModelViewSet + DefaultRouter παράγει ΑΥΤΟΜΑΤΑ όλα τα CRUD endpoints (list/create/retrieve/update/destroy) με σωστά status codes, από queryset + serializer_class. Το αντίστοιχο του apiResource — ελάχιστος κώδικας."
+      question: "Τι κερδίζεις με ModelViewSet και router;",
+      answer: "Όλα τα CRUD endpoints και τα URLs τους με λίγες γραμμές."
     },
     {
-      question: "Πώς γίνεται auth στο DRF;",
-      answer: "Δηλωτικά: DEFAULT_AUTHENTICATION_CLASSES (π.χ. TokenAuthentication) + permission_classes (IsAuthenticated/IsAuthenticatedOrReadOnly) global ή ανά view. Ο client στέλνει Authorization: Token <token>."
+      question: "Γιατί δεν αρκεί το IsAuthenticatedOrReadOnly;",
+      answer: "Γιατί κάθε συνδεδεμένος θα μπορούσε να αλλάξει posts άλλων. Χρειάζεται has_object_permission που ελέγχει τον author."
     },
     {
-      question: "Τι αλλάζεις για production deploy Django;",
-      answer: "DEBUG=False, SECRET_KEY & secrets από environment, σωστό ALLOWED_HOSTS, collectstatic, migrate, και σερβίρισμα με gunicorn/uvicorn πίσω από nginx — ΠΟΤΕ runserver. Συν HTTPS, logging, monitoring."
+      question: "Πού ορίζεις τον author στο API;",
+      answer: "Στο perform_create: serializer.save(author=self.request.user)."
+    },
+    {
+      question: "401 ή 403;",
+      answer: "401: δεν ξέρω ποιος είσαι. 403: ξέρω ποιος είσαι, αλλά δεν επιτρέπεται. Στο DRF ένας ανώνυμος μπορεί να πάρει 403 όταν η πρώτη μέθοδος σύνδεσης είναι το session."
     }
   ]}
 />
 
 <Exercise
-  question="Γιατί χρησιμοποιείς DRF serializer αντί να επιστρέψεις απευθείας το model ως JSON;"
+  question="Γιατί γράφουμε ονομαστικά τα fields στον serializer;"
   options={[
-    "Επειδή τα models δεν μετατρέπονται σε JSON.",
-    "Για να ελέγχεις ακριβώς ποια πεδία εκτίθενται και να κάνεις validation — χωρίς διαρροή internal δεδομένων.",
-    "Για να τρέχει χωρίς βάση."
+    "Για να είναι πιο γρήγορο το API.",
+    "Για να ελέγχουμε τι βγαίνει προς τα έξω. Ένα νέο πεδίο στο model δεν θα εμφανιστεί κατά λάθος στο API.",
+    "Γιατί αλλιώς δεν δουλεύει το JSON."
   ]}
   correctOptionIndex={1}
-  explanation="Σωστά. Ο serializer είναι το σχήμα του API: ορίζει τι μπαίνει/βγαίνει και validάρει, αποτρέποντας διαρροή πεδίων."
+  explanation="Σωστά. Με fields = '__all__', κάθε εσωτερικό πεδίο που προσθέτεις αργότερα γίνεται αμέσως δημόσιο."
 />
 
 <TrainingLab
-  title="REST API με DRF, έτοιμο για production"
-  scenario="Φτιάξε ένα JSON API για posts με DRF: serializers, ViewSet + router, token auth, και πέρασέ το production checklist."
+  title="Σχόλια μέσα από το API"
+  scenario="Δώσε στο API τη δυνατότητα να διαβάζει και να γράφει σχόλια, με τους ίδιους κανόνες που έχει το site."
   outcomes={[
-    "Να ορίζεις serializers που ελέγχουν το σχήμα.",
-    "Να στήνεις CRUD με ViewSet + router και token auth.",
-    "Να ρυθμίζεις production settings & deployment."
+    "Να γράφεις serializer και ViewSet από την αρχή.",
+    "Να εφαρμόζεις ιδιοκτησία σε API.",
+    "Να γράφεις tests για endpoints."
   ]}
   steps={[
-    "Φτιάξε PostSerializer(ModelSerializer) με read_only_fields.",
-    "Φτιάξε PostViewSet(ModelViewSet) και register σε DefaultRouter.",
-    "Ρύθμισε TokenAuthentication + IsAuthenticatedOrReadOnly.",
-    "Πέρασε production checklist: DEBUG=False, env secrets, collectstatic, gunicorn."
+    "Φτιάξε CommentSerializer με πεδία id, post, author, body και created_at.",
+    "Φτιάξε CommentViewSet και ξαναχρησιμοποίησε το IsAuthorOrReadOnly.",
+    "Βάλε τον author στο perform_create.",
+    "Φρόντισε να μη φαίνονται και να μη γράφονται σχόλια σε πρόχειρα άλλων.",
+    "Γράψε τρία tests: διαβάζει επισκέπτης, γράφει χρήστης, δεν σβήνει ξένος."
   ]}
   checkpoints={[
-    "Το JSON δεν εκθέτει internal πεδία.",
-    "Όλα τα CRUD endpoints δουλεύουν με σωστά status codes.",
-    "Τα write endpoints απαιτούν token."
+    "Το POST επιστρέφει 201 και σωστό author.",
+    "Το ξένο DELETE επιστρέφει 403.",
+    "Σχόλιο σε ξένο πρόχειρο απορρίπτεται."
   ]}
   mistakes={[
-    "Να επιστρέφεις ωμά models και να διαρρέεις πεδία.",
-    "Να αφήνεις DEBUG=True ή SECRET_KEY στον κώδικα.",
-    "Να τρέχεις runserver σε production αντί για gunicorn."
+    "Να δέχεσαι τον author από τον client.",
+    "Να ξεχνάς ότι οι κανόνες των φορμών δεν ισχύουν στο API.",
+    "Να αφήνεις N+1 επειδή «είναι μόνο JSON»."
   ]}
-  mastery="Το μάθημα έχει πετύχει όταν χτίζεις ένα καθαρό DRF API και το παραδίδεις με σωστές production ρυθμίσεις — το τέλος του Django track."
+  mastery="Το μάθημα έχει πετύχει όταν μπορείς να δώσεις API σε οποιοδήποτε model, χωρίς να ανοίξεις τρύπα ασφαλείας."
 />

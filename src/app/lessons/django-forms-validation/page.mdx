@@ -1,169 +1,329 @@
 # Forms & Validation
 
-Τα Django Forms αναλαμβάνουν τρία πράγματα μαζί: rendering των πεδίων, validation των δεδομένων, και καθαρισμό (cleaning). Είναι ένα από τα δυνατά σημεία του framework.
+Μέχρι τώρα τα posts γράφονται μόνο από το admin. Θα φτιάξουμε σελίδα όπου ο χρήστης γράφει το δικό του post, και θα ελέγχουμε ότι αυτά που έστειλε είναι σωστά.
 
-## Ένα απλό Form
+## Τι θα μπορείς στο τέλος
 
-```python
-# blog/forms.py
+- να δείχνεις μια φόρμα και να επεξεργάζεσαι την υποβολή της,
+- να φτιάχνεις φόρμα αυτόματα από ένα model,
+- να γράφεις δικούς σου κανόνες ελέγχου,
+- να εξηγείς τι είναι το CSRF token.
+
+## Γιατί όχι σκέτο HTML
+
+Μια φόρμα χρειάζεται τρία πράγματα: να εμφανιστεί, να **ελεγχθεί** και, αν έχει λάθη, να ξαναεμφανιστεί με μηνύματα χωρίς να χαθούν όσα έγραψε ο χρήστης.
+
+Και ο έλεγχος πρέπει να γίνεται **στον server**. Το `required` στο HTML βοηθά τον χρήστη, αλλά ο καθένας μπορεί να το παρακάμψει. Τα Django Forms κάνουν και τα τρία.
+
+## Βήμα 1: Φόρμα από το model
+
+Το Django ξέρει ήδη τα πεδία του `Post`. Με ένα **ModelForm** δεν τα ξαναγράφεις:
+
+```python title="blog/forms.py"
 from django import forms
 
+from .models import Post
+
+
+class PostForm(forms.ModelForm):
+    class Meta:
+        model = Post
+        fields = ["title", "body", "tags", "published"]
+        labels = {
+            "title": "Τίτλος",
+            "body": "Κείμενο",
+            "tags": "Tags",
+            "published": "Δημοσίευση",
+        }
+        widgets = {"tags": forms.CheckboxSelectMultiple}
+```
+
+Η εσωτερική class `Meta` είναι οι οδηγίες: ποιο model, ποια πεδία, τι ετικέτες. Ένα **widget** είναι ο τρόπος που εμφανίζεται ένα πεδίο. Εδώ τα tags γίνονται checkboxes.
+
+> Το `author` λείπει **επίτηδες** από τα `fields`. Αν υπήρχε στη φόρμα, ο καθένας θα μπορούσε να δημοσιεύσει με το όνομα κάποιου άλλου. Τον συγγραφέα τον βάζουμε εμείς.
+
+## Βήμα 2: Το view
+
+```python title="blog/views.py"
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.shortcuts import get_object_or_404, redirect, render
+
+from .forms import PostForm
+from .models import Post
+
+
+def post_list(request):
+    query = request.GET.get("q", "")
+    posts = Post.objects.filter(published=True).select_related("author")
+    if query:
+        posts = posts.filter(title__icontains=query)
+    return render(request, "blog/post_list.html", {"posts": posts, "query": query})
+
+
+def post_detail(request, pk):
+    post = get_object_or_404(Post, pk=pk, published=True)
+    return render(request, "blog/post_detail.html", {"post": post})
+
+
+@login_required(login_url="/admin/login/")
+def post_create(request):
+    if request.method == "POST":
+        form = PostForm(request.POST)
+        if form.is_valid():
+            post = form.save(commit=False)
+            post.author = request.user
+            post.save()
+            form.save_m2m()
+            messages.success(request, "Το post αποθηκεύτηκε.")
+            return redirect("post_list")
+    else:
+        form = PostForm()
+    return render(request, "blog/post_form.html", {"form": form})
+```
+
+Το `post_create` καλείται σε **δύο** διαφορετικές στιγμές:
+
+1. **Ο χρήστης ανοίγει τη σελίδα (GET).** Πάμε στο `else`, φτιάχνουμε άδεια φόρμα και τη δείχνουμε.
+2. **Πατάει «Αποθήκευση» (POST).** Γεμίζουμε τη φόρμα με όσα έστειλε και την ελέγχουμε.
+   - Όλα σωστά: αποθηκεύουμε και τον στέλνουμε αλλού.
+   - Υπάρχει λάθος: φτάνουμε στο τελευταίο `render`, που ξαναδείχνει τη φόρμα **με** τα λάθη και όσα είχε γράψει.
+
+Αυτό το σχήμα θα το δεις σε κάθε φόρμα Django.
+
+Και οι λεπτομέρειες:
+
+- **`@login_required`**: μόνο συνδεδεμένοι περνούν. Προς το παρόν χρησιμοποιούμε τη σελίδα login του admin. Στο επόμενο μάθημα φτιάχνουμε δική μας.
+- **`form.save(commit=False)`**: «φτιάξε το post αλλά **μην** το αποθηκεύσεις ακόμα», γιατί πρέπει πρώτα να βάλουμε τον author.
+- **`form.save_m2m()`**: αποθηκεύει τα tags. Χρειάζεται **μόνο** όταν χρησιμοποίησες `commit=False`. Αν το ξεχάσεις, τα tags χάνονται σιωπηλά.
+- **`redirect`**: μετά από επιτυχία στέλνεις πάντα τον χρήστη σε άλλη σελίδα. Αλλιώς ένα refresh θα έστελνε τη φόρμα δεύτερη φορά.
+- **`messages.success`**: ένα μήνυμα που θα φανεί μία φορά, στην επόμενη σελίδα.
+
+## Βήμα 3: URL και template
+
+```python title="blog/urls.py"
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    path("posts/", views.post_list, name="post_list"),
+    path("posts/new/", views.post_create, name="post_create"),
+    path("posts/<int:pk>/", views.post_detail, name="post_detail"),
+]
+```
+
+```html title="blog/templates/blog/post_form.html"
+{% extends "base.html" %}
+
+{% block title %}Νέο post{% endblock %}
+
+{% block content %}
+  <h1>Νέο post</h1>
+  <form method="post">
+    {% csrf_token %}
+    {{ form }}
+    <button>Αποθήκευση</button>
+  </form>
+{% endblock %}
+```
+
+Το `{{ form }}` τυπώνει όλα τα πεδία, τις ετικέτες και τα λάθη. Όταν θέλεις πλήρη έλεγχο, τα γράφεις ένα-ένα: `{{ form.title.label_tag }}`, `{{ form.title }}`, `{{ form.title.errors }}`.
+
+Για να φαίνονται τα μηνύματα παντού, βάλε αυτό στο `templates/base.html`, ακριβώς κάτω από το `<main>`:
+
+```html title="templates/base.html — κάτω από το <main>"
+{% for message in messages %}
+  <p class="message {{ message.tags }}">{{ message }}</p>
+{% endfor %}
+```
+
+Άνοιξε το `/posts/new/`, συνδέσου με τον superuser σου και γράψε ένα post.
+
+## Τι είναι το CSRF token
+
+Είσαι συνδεδεμένος στο blog και ανοίγεις σε άλλη καρτέλα ένα κακόβουλο site. Αυτό στέλνει κρυφά μια φόρμα **στο blog σου**, και ο browser σου στέλνει μαζί τα cookies σου. Το blog νομίζει ότι το έκανες εσύ. Αυτή η επίθεση λέγεται **CSRF**.
+
+Το `{% csrf_token %}` βάζει στη φόρμα έναν μυστικό κωδικό που το ξένο site δεν μπορεί να ξέρει. Χωρίς αυτόν το Django απορρίπτει την υποβολή με **403**. Τον βάζεις σε κάθε φόρμα με `method="post"`.
+
+## Βήμα 4: Δικοί σου κανόνες
+
+Το Django ελέγχει ήδη όσα λέει το model: ότι ο τίτλος υπάρχει και έχει μέχρι 200 χαρακτήρες. Για δικούς σου κανόνες προσθέτεις methods:
+
+```python title="blog/forms.py"
+from django import forms
+
+from .models import Post
+
+
+class PostForm(forms.ModelForm):
+    class Meta:
+        model = Post
+        fields = ["title", "body", "tags", "published"]
+        labels = {
+            "title": "Τίτλος",
+            "body": "Κείμενο",
+            "tags": "Tags",
+            "published": "Δημοσίευση",
+        }
+        widgets = {"tags": forms.CheckboxSelectMultiple}
+
+    def clean_title(self):
+        title = self.cleaned_data["title"]
+        if len(title) < 5:
+            raise forms.ValidationError("Ο τίτλος θέλει τουλάχιστον 5 χαρακτήρες.")
+        return title
+
+    def clean(self):
+        cleaned = super().clean()
+        body = cleaned.get("body", "")
+        if cleaned.get("published") and len(body) < 20:
+            raise forms.ValidationError(
+                "Για να δημοσιευτεί, το κείμενο θέλει τουλάχιστον 20 χαρακτήρες."
+            )
+        return cleaned
+```
+
+- **`clean_title`**: κανόνας για **ένα** πεδίο. Το όνομα είναι πάντα `clean_` και το πεδίο. Στο τέλος **επιστρέφεις** την τιμή.
+- **`clean`**: κανόνας που εξαρτάται από **πολλά** πεδία μαζί. Χρησιμοποιούμε `.get()`, γιατί ένα πεδίο που απέτυχε στον δικό του έλεγχο δεν υπάρχει στο `cleaned`.
+
+Το **`cleaned_data`** είναι τα ελεγμένα δεδομένα, ήδη στον σωστό τύπο. Χρησιμοποίησε πάντα αυτό και όχι το `request.POST`, που είναι ό,τι έστειλε ο χρήστης χωρίς κανέναν έλεγχο.
+
+## Φόρμα χωρίς model
+
+Όταν δεν αποθηκεύεις σε πίνακα, π.χ. σε φόρμα επικοινωνίας, χρησιμοποιείς σκέτο `Form` και γράφεις τα πεδία:
+
+```python
 class ContactForm(forms.Form):
     name = forms.CharField(max_length=100)
     email = forms.EmailField()
     message = forms.CharField(widget=forms.Textarea)
 ```
 
-```python
-# views.py
-def contact(request):
-    if request.method == "POST":
-        form = ContactForm(request.POST)
-        if form.is_valid():                      # τρέχει το validation
-            data = form.cleaned_data             # καθαρά, typed δεδομένα
-            send_message(data["email"], data["message"])
-            return redirect("thanks")
-    else:
-        form = ContactForm()
-    return render(request, "blog/contact.html", {"form": form})
-```
+Το view έχει ακριβώς το ίδιο σχήμα. Μόνο που στη θέση του `form.save()` κάνεις κάτι εσύ με το `form.cleaned_data`.
 
-Το pattern είναι σταθερό: σε POST φτιάχνεις το form με τα δεδομένα, καλείς `is_valid()`, και αν περάσει χρησιμοποιείς το `cleaned_data` (όπου τα πεδία είναι ήδη σωστού τύπου).
+## Αν κάτι δεν δουλεύει
 
-## ModelForm — μηδέν επανάληψη
-
-Όταν η φόρμα αντιστοιχεί σε model, μην ξαναγράφεις τα πεδία:
-
-```python
-from django.forms import ModelForm
-from .models import Post
-
-class PostForm(ModelForm):
-    class Meta:
-        model = Post
-        fields = ["title", "body", "published"]
-```
-
-```python
-def post_create(request):
-    form = PostForm(request.POST or None)
-    if request.method == "POST" and form.is_valid():
-        post = form.save(commit=False)
-        post.author = request.user      # συμπλήρωσε ό,τι λείπει
-        post.save()
-        return redirect("post_list")
-    return render(request, "blog/post_form.html", {"form": form})
-```
-
-Το `ModelForm` παράγει τα fields από το model. Το `form.save()` δημιουργεί/ενημερώνει την εγγραφή· με `commit=False` την «κρατάς» για να βάλεις extra πεδία πριν το save.
-
-## Custom validation
-
-```python
-class PostForm(ModelForm):
-    class Meta:
-        model = Post
-        fields = ["title", "body"]
-
-    # validation ΕΝΟΣ πεδίου: clean_<fieldname>
-    def clean_title(self):
-        title = self.cleaned_data["title"]
-        if "spam" in title.lower():
-            raise forms.ValidationError("Ο τίτλος δεν επιτρέπεται.")
-        return title
-
-    # validation ΠΟΛΛΩΝ πεδίων μαζί
-    def clean(self):
-        cleaned = super().clean()
-        # ... cross-field checks
-        return cleaned
-```
-
-`clean_<field>` για έναν κανόνα ανά πεδίο· `clean()` για κανόνες που εξαρτώνται από **πολλά** πεδία μαζί.
-
-## Rendering & errors στο template
-
-```html
-<form method="post">
-    {% csrf_token %}
-    {{ form.as_p }}              {# render όλα τα πεδία + errors #}
-    <button>Αποθήκευση</button>
-</form>
-
-{# ή χειροκίνητα ανά πεδίο #}
-<label>{{ form.title.label }}</label>
-{{ form.title }}
-{{ form.title.errors }}
-```
-
-Το `{{ form.as_p }}` τυπώνει αυτόματα labels, inputs και error messages. Τα error messages εμφανίζονται δίπλα στα πεδία χωρίς δουλειά από εσένα.
-
-## CSRF — αυτόματο
-
-Όπως και στα templates, κάθε POST form χρειάζεται `{% csrf_token %}`. Το Django απορρίπτει POST χωρίς έγκυρο token (403) — προστασία CSRF by default.
+| Τι βλέπεις | Τι φταίει συνήθως |
+|---|---|
+| `403 CSRF verification failed` | Λείπει το `{% csrf_token %}` μέσα στη φόρμα |
+| `NOT NULL constraint failed: blog_post.author_id` | Αποθήκευσες χωρίς να βάλεις author |
+| Τα tags δεν αποθηκεύονται | Ξέχασες το `form.save_m2m()` |
+| Ένα πεδίο γίνεται κενό | Το `clean_<πεδίο>` δεν έχει `return` |
+| Το κουμπί δεν κάνει τίποτα ορατό | Η φόρμα έχει λάθη που δεν τα δείχνεις. Βάλε `{{ form.errors }}` |
 
 ## Πώς απαντάς στη συνέντευξη
 
 «How does Django handle forms and validation?»
 
-> Django Forms render fields, validate input and clean it in one place. I instantiate the form with `request.POST`, call `is_valid()`, and on success use `cleaned_data`, which is already type-converted. When a form maps to a model I use a `ModelForm` so I don't repeat fields, and `save(commit=False)` lets me fill in things like the author before saving. Custom rules go in `clean_<field>` for single fields or `clean()` for cross-field checks, raising `ValidationError`. Every POST form includes `{% csrf_token %}`, so CSRF protection is on by default.
+> A Django Form renders fields, validates input on the server and redisplays errors. I bind it with `request.POST`, call `is_valid()` and use `cleaned_data`, which is already converted to Python types. When it maps to a model I use a `ModelForm`; with `save(commit=False)` I set fields like the author from the request, then call `save_m2m()`. Single-field rules go in `clean_<field>`, cross-field rules in `clean()`. After a successful POST I redirect, and every POST form carries a CSRF token.
 
 <Flashcards
-  title="Django forms — interview drills"
+  title="Django forms — κάρτες επανάληψης"
   cards={[
     {
-      question: "Form vs ModelForm;",
-      answer: "Form: ορίζεις τα πεδία χειροκίνητα — για φόρμες χωρίς αντιστοιχία σε model (contact, search). ModelForm: παράγει τα πεδία από ένα model και έχει .save() που δημιουργεί/ενημερώνει εγγραφή. Μηδέν επανάληψη όταν η φόρμα = model."
+      question: "Form ή ModelForm;",
+      answer: "ModelForm όταν η φόρμα αντιστοιχεί σε model: παίρνει τα πεδία από εκεί και έχει save(). Form όταν δεν αποθηκεύεις σε πίνακα, π.χ. επικοινωνία."
     },
     {
       question: "Τι είναι το cleaned_data;",
-      answer: "Μετά από επιτυχές is_valid(), το dict με τα validated & type-converted δεδομένα της φόρμας. Π.χ. ένα EmailField γίνεται str έγκυρου email, ένα IntegerField γίνεται int. Δουλεύεις πάντα με cleaned_data, όχι με raw request.POST."
+      answer: "Τα δεδομένα της φόρμας αφού πέρασαν τον έλεγχο, στον σωστό τύπο Python. Υπάρχει μετά το is_valid()."
     },
     {
-      question: "clean_<field>() vs clean();",
-      answer: "clean_<field>: validation ΕΝΟΣ πεδίου (π.χ. clean_title). clean(): validation που εξαρτάται από ΠΟΛΛΑ πεδία μαζί (cross-field, π.χ. start < end). Και τα δύο πετούν forms.ValidationError σε αποτυχία."
+      question: "Γιατί save(commit=False), και τι δεν πρέπει να ξεχάσεις;",
+      answer: "Για να συμπληρώσεις κάτι πριν την αποθήκευση, π.χ. τον author. Μετά θέλει post.save() και form.save_m2m() για τα ManyToMany."
     },
     {
-      question: "Τι κάνει το save(commit=False);",
-      answer: "Φτιάχνει το model instance από τη φόρμα ΧΩΡΙΣ να το αποθηκεύσει ακόμα. Έτσι μπορείς να συμπληρώσεις πεδία που δεν είναι στη φόρμα (π.χ. author = request.user) πριν καλέσεις .save()."
+      question: "clean_title() ή clean();",
+      answer: "clean_title() για κανόνα ενός πεδίου. clean() για κανόνα που συνδυάζει πολλά πεδία."
+    },
+    {
+      question: "Γιατί κάνουμε redirect μετά από επιτυχημένο POST;",
+      answer: "Για να μη σταλεί η φόρμα ξανά αν ο χρήστης κάνει refresh."
     }
   ]}
 />
 
 <Exercise
-  question="Έχεις φόρμα που αντιστοιχεί ακριβώς σε ένα model. Τι χρησιμοποιείς για να μην ξαναγράψεις τα πεδία;"
+  question="Γιατί δεν βάζουμε το author στα fields της φόρμας;"
   options={[
-    "Ένα απλό Form με χειροκίνητα fields.",
-    "Ένα ModelForm που παράγει τα πεδία από το model και έχει .save().",
-    "Ένα template filter."
+    "Γιατί το ModelForm δεν υποστηρίζει ForeignKey.",
+    "Γιατί ο χρήστης θα μπορούσε να δηλώσει άλλον ως συγγραφέα. Τον παίρνουμε από το request.user.",
+    "Για να είναι πιο μικρή η σελίδα."
   ]}
   correctOptionIndex={1}
-  explanation="Σωστά. Το ModelForm αντλεί τα πεδία από το model και προσφέρει save() — λιγότερη επανάληψη και αυτόματη αποθήκευση."
+  explanation="Σωστά. Ό,τι υπάρχει στη φόρμα το ελέγχει ο χρήστης. Η ταυτότητα έρχεται πάντα από τον server."
 />
 
 <TrainingLab
-  title="Validated ModelForm από άκρη σε άκρη"
-  scenario="Φτιάξε φόρμα δημιουργίας post με ModelForm, custom validation, εμφάνιση σφαλμάτων και CSRF προστασία."
+  title="Φόρμα σχολίων"
+  scenario="Άσε τους συνδεδεμένους χρήστες να σχολιάζουν κάτω από κάθε post. Προσπάθησε μόνος σου πριν ανοίξεις τη λύση."
   outcomes={[
-    "Να χρησιμοποιείς ModelForm για CRUD φόρμες.",
-    "Να γράφεις custom validation σε πεδίο και cross-field.",
-    "Να εμφανίζεις errors και να προστατεύεις με CSRF."
+    "Να φτιάχνεις ModelForm από την αρχή.",
+    "Να συμπληρώνεις στοιχεία που δεν στέλνει ο χρήστης.",
+    "Να δείχνεις λάθη και μηνύματα επιτυχίας."
   ]}
   steps={[
-    "Φτιάξε PostForm(ModelForm) με Meta.model/fields.",
-    "Πρόσθεσε clean_title που απορρίπτει spam.",
-    "Στο view χρησιμοποίησε save(commit=False) για να βάλεις author.",
-    "Render με {{ form.as_p }} και {% csrf_token %}."
+    "Φτιάξε CommentForm με μόνο πεδίο το body.",
+    "Φτιάξε view comment_create(request, pk) που δέχεται μόνο POST.",
+    "Βάλε post και author από τον server, όχι από τη φόρμα.",
+    "Πρόσθεσε το URL posts/<int:pk>/comment/.",
+    "Δείξε τη φόρμα στο post_detail.html, με csrf_token."
   ]}
   checkpoints={[
-    "Άκυρα δεδομένα επιστρέφουν με μηνύματα δίπλα στα πεδία.",
-    "Ο author συμπληρώνεται από το request, όχι από τη φόρμα.",
-    "Η φόρμα έχει CSRF token."
+    "Το σχόλιο εμφανίζεται κάτω από το σωστό post.",
+    "Άδειο σχόλιο δεν αποθηκεύεται.",
+    "Δεν μπορείς να σχολιάσεις πρόχειρο."
   ]}
   mistakes={[
-    "Να διαβάζεις απευθείας request.POST αντί για cleaned_data.",
-    "Να ξαναγράφεις τα fields ενώ ταιριάζει ModelForm.",
-    "Να ξεχνάς το {% csrf_token %}."
+    "Να διαβάζεις από το request.POST αντί για το cleaned_data.",
+    "Να ξεχνάς το csrf_token.",
+    "Να εμπιστεύεσαι μόνο τον έλεγχο του browser."
   ]}
-  mastery="Το μάθημα έχει πετύχει όταν στήνεις validated φόρμες με ελάχιστο κώδικα και σωστό feedback/CSRF."
+  mastery="Το μάθημα έχει πετύχει όταν γράφεις από μνήμης το σχήμα GET / POST / is_valid / redirect."
 />
+
+<details>
+<summary>Λύση: η φόρμα σχολίων</summary>
+
+Πρόσθεσε στο `blog/forms.py` (και `Comment` στο import):
+
+```python title="λύση: blog/forms.py"
+class CommentForm(forms.ModelForm):
+    class Meta:
+        model = Comment
+        fields = ["body"]
+        labels = {"body": "Το σχόλιό σου"}
+```
+
+Πρόσθεσε στο `blog/views.py` (και `CommentForm` στο import, μαζί με `from django.views.decorators.http import require_POST`):
+
+```python title="λύση: blog/views.py"
+@login_required(login_url="/admin/login/")
+@require_POST
+def comment_create(request, pk):
+    post = get_object_or_404(Post, pk=pk, published=True)
+    form = CommentForm(request.POST)
+    if form.is_valid():
+        comment = form.save(commit=False)
+        comment.post = post
+        comment.author = request.user
+        comment.save()
+        messages.success(request, "Το σχόλιο προστέθηκε.")
+        return redirect("post_detail", pk=post.pk)
+    return render(request, "blog/post_detail.html", {"post": post, "comment_form": form})
+```
+
+Στο `post_detail` στείλε στο context και `"comment_form": CommentForm()`. Στο template, κάτω από τα σχόλια:
+
+```html title="λύση: blog/templates/blog/post_detail.html"
+{% if user.is_authenticated %}
+  <form method="post" action="{% url 'comment_create' post.pk %}">
+    {% csrf_token %}
+    {{ comment_form }}
+    <button>Σχολίασε</button>
+  </form>
+{% endif %}
+```
+
+</details>
