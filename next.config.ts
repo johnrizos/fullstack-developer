@@ -16,6 +16,9 @@ const nextConfig: NextConfig = {
     unoptimized: true,
   },
   pageExtensions: ["js", "jsx", "md", "mdx", "ts", "tsx"],
+  // Στο dev, το Next μπλοκάρει JS/HMR από origins εκτός localhost → χωρίς αυτό
+  // η σελίδα δεν κάνει hydrate όταν ανοίγει από άλλη συσκευή στο LAN.
+  allowedDevOrigins: ["192.168.2.6"],
 };
 
 const withMDX = createMDX({

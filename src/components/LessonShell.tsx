@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useSyncExternalStore } from "react";
 import {
   curriculum,
+  flattenItems,
   formatDuration,
   getAdjacentLessons,
   getLessonBySlug,
@@ -86,13 +87,31 @@ function SidebarNav({ activeSlug }: { activeSlug: string }) {
   const { isCompleted } = useProgress();
 
   return (
-    <nav className="space-y-5">
-      {curriculum.map((section, sectionIndex) => (
-        <div key={section.id}>
-          <p className="mb-2 px-2 text-xs font-bold uppercase tracking-wide text-gray-400 dark:text-gray-500">
-            {sectionIndex + 1}. {section.title}
-          </p>
-          <ul className="space-y-0.5">
+    <nav className="space-y-1">
+      {curriculum.map((section, sectionIndex) => {
+        const sectionLessons = flattenItems(section.lessons);
+        const sectionDone = sectionLessons.filter((l) => isCompleted(l.id)).length;
+        const sectionActive = sectionLessons.some(
+          (l) => l.href.replace("/lessons/", "") === activeSlug,
+        );
+
+        return (
+        <details key={section.id} open={sectionActive} className="group/section">
+          <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-bold uppercase tracking-wide text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100 [&::-webkit-details-marker]:hidden">
+            <span
+              aria-hidden
+              className="text-[10px] text-gray-400 transition-transform group-open/section:rotate-90 dark:text-gray-500"
+            >
+              ▶
+            </span>
+            <span className="min-w-0 flex-1 truncate">
+              {sectionIndex + 1}. {section.title}
+            </span>
+            <span className="shrink-0 text-[10px] font-medium normal-case tracking-normal text-gray-400 dark:text-gray-500">
+              {sectionDone}/{sectionLessons.length}
+            </span>
+          </summary>
+          <ul className="mt-0.5 mb-3 space-y-0.5">
             {section.lessons.map((item) => {
               if (isLessonGroup(item)) {
                 const doneCount = item.lessons.filter((l) => isCompleted(l.id)).length;
@@ -135,8 +154,9 @@ function SidebarNav({ activeSlug }: { activeSlug: string }) {
               );
             })}
           </ul>
-        </div>
-      ))}
+        </details>
+        );
+      })}
     </nav>
   );
 }
